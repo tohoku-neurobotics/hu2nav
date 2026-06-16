@@ -1,0 +1,9 @@
+# Ignore local IDE settings
+.vscode/
+
+# Ignore heavy ML datasets, logs, and training outputs
+datasets/
+logs/
+outputs/
+source/humanoid/humanoid/robots/
+source/humanoid/humanoid/references/
