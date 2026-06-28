@@ -7,3 +7,7 @@ logs/
 outputs/
 source/humanoid/humanoid/robots/
 source/humanoid/humanoid/references/
+C_library/build/
+C_library/motion_plan_lib_opt.c
+humanoid_extras.egg-info/
+source/humanoid/humanoid.egg-info/
