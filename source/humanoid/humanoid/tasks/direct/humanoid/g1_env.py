@@ -405,6 +405,7 @@ class G1Env(DirectRLEnv):
         yaw_w_2d = yaw_w.unsqueeze(-1)  # (num_envs, 1)
         robot_pose = torch.cat((xy_w, yaw_w_2d), dim=1)
         self.extras["robot_pose"] = robot_pose
+        self.extras["robot_pose_full"] = torch.cat((self.robot.data.root_pos_w, self.robot.data.root_quat_w), dim=1)
 
     def sample_new_commands(self, env_ids: Sequence[int]):
         # Reset timer

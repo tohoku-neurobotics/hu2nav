@@ -265,7 +265,7 @@ class CrowdSim(gym.Env):
         obstacle_states = 100.0 * np.ones((self.human_num_max + self.static_obstacle_num_max, self.obstacle_dim), dtype=np.float32)
         for i in range(self.human_num):
             obstacle_states[i] = np.array([self.humans[i].px, self.humans[i].py, self.humans[i].radius, 
-                                            self.humans[i].vx, self.humans[i].vy], dtype=np.float32)
+                                           self.humans[i].vx, self.humans[i].vy], dtype=np.float32)
         for j in range (self.static_obstacle_num):
             obstacle_states[self.human_num + j] = np.array([self.static_obstacles[j, 0], 
                                                             self.static_obstacles[j, 1],

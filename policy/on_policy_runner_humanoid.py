@@ -382,6 +382,104 @@ class OnPolicyRunnerHumanoid:
             self.alg.optimizer.load_state_dict(loaded_dict['optimizer_state_dict'])
         self.current_learning_iteration = loaded_dict['iter']
         return loaded_dict['infos']
+    
+    def export_policy_to_onnx(self, path: str) -> None:
+        """Export the model into an ONNX file."""
+
+        filename_encoder_humanoid = 'encoder_humanoid.onnx'
+        filename_encoder_lidar = 'encoder_lidar.onnx'
+        filename_actor = 'actor.onnx'
+        if not os.path.exists(path):
+            os.makedirs(path, exist_ok=True)
+        save_path_encoder_humanoid = os.path.join(path, filename_encoder_humanoid)
+        save_path_encoder_lidar = os.path.join(path, filename_encoder_lidar)
+        save_path_actor = os.path.join(path, filename_actor)
+
+        self.alg.actor_critic.actor_encoder_humanoid.eval()
+        dummy_encoder_humanoid_input = torch.zeros(1, 107 + 256).to(self.device)
+        torch.onnx.export(
+            self.alg.actor_critic.actor_encoder_humanoid,
+            dummy_encoder_humanoid_input,
+            save_path_encoder_humanoid,
+            export_params=True,
+            opset_version=12,
+            input_names=['humanoid_input'],
+            output_names=['humanoid_features'],
+            dynamic_axes={'humanoid_input': {0: 'batch_size'}, 'humanoid_features': {0: 'batch_size'}}
+        )
+
+        self.alg.actor_critic.encoder_lidar.eval()
+        dummy_lidar = torch.zeros(1, *self.lidar_shape).to(self.device)
+        # Trace and save the model
+        torch.onnx.export(
+            self.alg.actor_critic.encoder_lidar,
+            dummy_lidar,
+            save_path_encoder_lidar,
+            export_params=True,
+            opset_version=12,
+            input_names=['lidar_input'],
+            output_names=['lidar_features'],
+            dynamic_axes={'lidar_input': {0: 'batch_size'}, 'lidar_features': {0: 'batch_size'}}
+        )
+
+        self.alg.actor_critic.actor.eval()
+        dummy_actor_input = torch.zeros(1, 64 + 64 + 4).to(self.device)
+        torch.onnx.export(
+            self.alg.actor_critic.actor,
+            dummy_actor_input,
+            save_path_actor,
+            export_params=True,
+            opset_version=12,
+            input_names=['combined_features'],
+            output_names=['actions'],
+            dynamic_axes={'combined_features': {0: 'batch_size'}, 'actions': {0: 'batch_size'}}
+        )
+
+    def export_policy_to_jit(self, path: str) -> None:
+        """Export the model into PyTorch JIT (TorchScript) files."""
+        import os
+        import torch
+
+        filename_encoder_humanoid = 'encoder_humanoid.pt'
+        filename_encoder_lidar = 'encoder_lidar.pt'
+        filename_actor = 'actor.pt'
+        
+        if not os.path.exists(path):
+            os.makedirs(path, exist_ok=True)
+            
+        save_path_encoder_humanoid = os.path.join(path, filename_encoder_humanoid)
+        save_path_encoder_lidar = os.path.join(path, filename_encoder_lidar)
+        save_path_actor = os.path.join(path, filename_actor)
+
+        # 1. Export Humanoid Encoder
+        self.alg.actor_critic.actor_encoder_humanoid.eval()
+        dummy_encoder_humanoid_input = torch.zeros(1, 107 + 256).to(self.device)
+        with torch.no_grad():
+            traced_encoder_humanoid = torch.jit.trace(
+                self.alg.actor_critic.actor_encoder_humanoid, 
+                dummy_encoder_humanoid_input
+            )
+        traced_encoder_humanoid.save(save_path_encoder_humanoid)
+
+        # 2. Export Lidar Encoder
+        self.alg.actor_critic.encoder_lidar.eval()
+        dummy_lidar = torch.zeros(1, *self.lidar_shape).to(self.device)
+        with torch.no_grad():
+            traced_encoder_lidar = torch.jit.trace(
+                self.alg.actor_critic.encoder_lidar, 
+                dummy_lidar
+            )
+        traced_encoder_lidar.save(save_path_encoder_lidar)
+
+        # 3. Export Actor
+        self.alg.actor_critic.actor.eval()
+        dummy_actor_input = torch.zeros(1, 64 + 64 + 4).to(self.device)
+        with torch.no_grad():
+            traced_actor = torch.jit.trace(
+                self.alg.actor_critic.actor, 
+                dummy_actor_input
+            )
+        traced_actor.save(save_path_actor)
 
     def get_inference_policy(self, device=None):
         self.alg.actor_critic.eval() # switch to evaluation mode (dropout for example)
