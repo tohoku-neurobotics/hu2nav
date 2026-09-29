@@ -60,3 +60,8 @@ class G1RoughDistillationRunnerRecurrentCfg(G1RoughDistillationRunnerCfg):
 @configclass
 class G1RoughNavDistillationRunnerRecurrentCfg(G1RoughDistillationRunnerRecurrentCfg):
     num_steps_per_env = 1280   # 128(navigation steps) * 10(loco steps)
+
+
+@configclass
+class G1MultiGaitDistillationRunnerRecurrentCfg(G1RoughDistillationRunnerRecurrentCfg):
+    experiment_name = "vaimp_multigait_distill"

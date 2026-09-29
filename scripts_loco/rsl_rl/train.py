@@ -23,9 +23,13 @@ parser.add_argument("--video_length", type=int, default=200, help="Length of the
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=4096, help="Number of environments to simulate.")
 # VAIMP-Distill-v0
-parser.add_argument("--task", type=str, default="VAIMP-Distill-v0", help="Name of the task.")
+parser.add_argument("--task", type=str, default="VAIMP-v0", help="Name of the task.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
-parser.add_argument("--max_iterations", type=int, default=12000, help="RL Policy training iterations.")
+parser.add_argument("--max_iterations", type=int, default=15000, help="RL Policy training iterations.")
+parser.add_argument(
+    "--teacher_checkpoint", type=str, default=None,
+    help="Teacher checkpoint for distillation tasks (default: the hardcoded walking teacher below).",
+)
 parser.add_argument(
     "--distributed", action="store_true", default=False, help="Run training with multiple GPUs or nodes."
 )
@@ -156,11 +160,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     
     if agent_cfg.algorithm.class_name == "Distillation":
         teacher_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp")
-        # teacher_load_run = '2026-03-19_08-06-20'
-        # teacher_load_checkpoint = 'model_9200.pt'
+        # ********************** please keep this checkpoint and do not remove it **********************
         teacher_load_run = '2026-04-29_17-06-04'
         teacher_load_checkpoint = 'model_8400.pt'
+
         teacher_checkpoint = os.path.join(teacher_policy_root_path, teacher_load_run, teacher_load_checkpoint)
+        if args_cli.teacher_checkpoint is not None:
+            teacher_checkpoint = args_cli.teacher_checkpoint
+        print(f"[INFO] Loading teacher checkpoint from: {teacher_checkpoint}")
 
     # wrap for video recording
     if args_cli.video:

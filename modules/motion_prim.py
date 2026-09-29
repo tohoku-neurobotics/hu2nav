@@ -6,7 +6,7 @@ import torch
 
 class MotionPrimCfg:
     # Motion data files
-    motion_data_dir = "/home/wei/humanoid_social_navigation/G1_locomotion_3/source/humanoid/humanoid/references"
+    motion_data_dir = "/home/wei/humanoid_social_navigation/hierarchical_G1/source/humanoid/humanoid/references"
     motion_data_filenames = {
         "walk": "resampled_hero_stride_reduce.npz",
         "jog": "resampled_jog_reduce.npz",
@@ -52,6 +52,17 @@ class MotionPrimCfg:
     use_seamless_transitions = True
     transition_duration_frames = 25  # 0.5 s * 50.0 Hz policy
     transition_table_phase_bins = 200
+
+    # 23-DoF kinematic description used to derive reference foot swing schedules
+    robot_description = os.path.join(motion_data_dir, "robot_23dof.json")
+    swing_lift_threshold = 0.015  # m above the lower foot's sole
+
+    # Foot-aware gait transitions (use the FK swing schedules of all primitives):
+    # phase matching keeps the swing-foot order and compares leg joints only
+    foot_aware_transitions = False
+    # switch gaits (and stop) only in double support or at a touchdown, at most this many frames late
+    defer_transitions_to_touchdown = False
+    max_transition_defer_frames = 20
 
 class MotionPrim:
     """
@@ -117,42 +128,151 @@ class MotionPrim:
         self.prev_motionless_envs = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.prev_motion_prim_phase = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
 
+        # Optional reference foot swing schedule, see initialize_swing_schedule
+        self.swing_table = None
+        self.swing_state_table = None
+        # swing state of the current reference (0 double support, 1 left swing, 2 right swing)
+        self.swing_state = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        self.touchdown_events = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        # gait changes waiting for double support or a touchdown
+        self.transition_pending = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self.transition_defer_counts = torch.zeros(self.num_envs, dtype=torch.int, device=self.device)
+        if self.cfg.foot_aware_transitions or self.cfg.defer_transitions_to_touchdown:
+            self.initialize_swing_schedule(self.cfg.swing_lift_threshold, self.cfg.transition_table_phase_bins)
+
         # For phase-matching between gaits
         self.transition_table = torch.zeros(self.num_motion_prims, self.num_motion_prims, self.cfg.transition_table_phase_bins, dtype=torch.float, device=self.device)
         self.initialize_transition_table()
+
+    def initialize_swing_schedule(self, lift_threshold=0.015, phase_bins=200):
+        """Kinematic swing/stance of each reference from FK at the nominal frequency bin.
+
+        swing_table [num_prims, phase_bins, 2] (left, right) flags for the gait contact reward;
+        swing_state_table / last_swing_table [num_prims, max frames] per reference frame:
+        0 double support, 1 left swing, 2 right swing, and the foot of the current or most recent swing.
+        """
+        from modules.reference_gait import ReferenceRobot, build_schedule_table, frame_swing_states
+        robot = ReferenceRobot(self.cfg.robot_description)
+        self.swing_table = build_schedule_table(robot, self, lift_threshold, phase_bins)
+
+        nominal = (self.num_frequency_bins - 1) // 2
+        self.nominal_lens = self.motion_prim_resampled_lens[:, nominal].long()
+        max_len = int(self.nominal_lens.max())
+        self.swing_state_table = torch.zeros(self.num_motion_prims, max_len, dtype=torch.long, device=self.device)
+        self.last_swing_table = torch.zeros_like(self.swing_state_table)
+        for i in range(self.num_motion_prims):
+            length = int(self.nominal_lens[i])
+            q = self.motion_prim_joint_angles[i, nominal, :length].cpu().numpy()
+            state = frame_swing_states(robot, q, lift_threshold)
+            last = state.copy()
+            for _ in range(length):  # propagate the last swing foot cyclically through double support
+                rolled = np.where(last == 0, np.roll(last, 1), last)
+                if np.array_equal(rolled, last):
+                    break
+                last = rolled
+            self.swing_state_table[i, :length] = torch.as_tensor(state, device=self.device)
+            self.last_swing_table[i, :length] = torch.as_tensor(last, device=self.device)
+
+    def nominal_frames(self, motion_prim_choices, motion_prim_phase):
+        """Frame index at the nominal frequency bin that plays at the given phase."""
+        lens = self.nominal_lens[motion_prim_choices.long()]
+        return torch.minimum((motion_prim_phase * lens).long(), lens - 1)
+
+    def reference_swing(self):
+        """[num_envs, 2] bool: which foot the current reference lifts now; motionless envs lift none."""
+        if self.swing_table is None:
+            raise RuntimeError("Call initialize_swing_schedule before reference_swing")
+        bins = self.swing_table.shape[1]
+        phase_idx = (self.motion_prim_phase * bins).long().clamp(0, bins - 1)
+        swing = self.swing_table[self.motion_prim_choices.long(), phase_idx]
+        return swing & ~self.motionless_envs.unsqueeze(-1)
 
     def initialize_transition_table(self):
         if not self.cfg.use_seamless_transitions:
             return
 
         ref_frequency_idx = (self.num_frequency_bins - 1) // 2
+        if self.cfg.foot_aware_transitions:
+            assert int(self.motion_prim_resampled_lens[:, ref_frequency_idx].max()) <= self.cfg.transition_table_phase_bins, \
+                "transition_table_phase_bins must cover the nominal frames of every motion primitive"
 
         for src_id in range(self.num_motion_prims):
             for dst_id in range(self.num_motion_prims):
                 src_len = self.motion_prim_resampled_lens[src_id, ref_frequency_idx]
-                src_indices = torch.linspace(0, src_len - 1, self.cfg.transition_table_phase_bins).int()
+                if self.cfg.foot_aware_transitions:
+                    # indexed by the source frame playing at the nominal frequency bin, see nominal_frames
+                    src_indices = torch.arange(int(src_len), device=self.device)
+                else:
+                    src_indices = torch.linspace(0, src_len - 1, self.cfg.transition_table_phase_bins).int()
                 src_poses = self.motion_prim_joint_angles[src_id, ref_frequency_idx, src_indices, :][:, self.joint_order_map]
 
                 dst_len = self.motion_prim_resampled_lens[dst_id, ref_frequency_idx]
                 dst_poses = self.motion_prim_joint_angles[dst_id, ref_frequency_idx, :dst_len, :][:, self.joint_order_map]
 
-                distances = torch.norm(src_poses.unsqueeze(1) - dst_poses.unsqueeze(0), dim=2)
+                if self.cfg.foot_aware_transitions:
+                    distances = self.foot_aware_distances(src_id, dst_id, src_indices, src_len, dst_len)
+                else:
+                    distances = torch.norm(src_poses.unsqueeze(1) - dst_poses.unsqueeze(0), dim=2)
                 nearest_dst_frames = torch.argmin(distances, dim=1)
 
-                self.transition_table[src_id, dst_id, :] = nearest_dst_frames.float() / dst_len.float()
+                self.transition_table[src_id, dst_id, :len(src_indices)] = nearest_dst_frames.float() / dst_len.float()
+
+    def foot_aware_distances(self, src_id, dst_id, src_indices, src_len, dst_len):
+        """[src phase bins, dst frames] leg-joint distances, infinite where the swing-foot order breaks.
+
+        A source phase in swing maps to destination frames swinging the same foot; a source phase in
+        double support maps to double support after the same foot's swing, so the next step is taken
+        by the other foot. Source phases without swing information are unconstrained.
+        """
+        ref_frequency_idx = (self.num_frequency_bins - 1) // 2
+        # leg joints are the first 12 in the motion data (file) order
+        src_legs = self.motion_prim_joint_angles[src_id, ref_frequency_idx, src_indices, :12]
+        dst_legs = self.motion_prim_joint_angles[dst_id, ref_frequency_idx, :dst_len, :12]
+        distances = torch.norm(src_legs.unsqueeze(1) - dst_legs.unsqueeze(0), dim=2)
+
+        src_swinging = self.swing_state_table[src_id, src_indices.long()] > 0
+        src_last = self.last_swing_table[src_id, src_indices.long()]
+        dst_swinging = self.swing_state_table[dst_id, :dst_len] > 0
+        dst_last = self.last_swing_table[dst_id, :dst_len]
+
+        allowed = (src_swinging.unsqueeze(1) == dst_swinging.unsqueeze(0)) & (src_last.unsqueeze(1) == dst_last.unsqueeze(0))
+        # fall back to all frames where no destination frame keeps the order (or there is no order)
+        allowed |= ~allowed.any(dim=1, keepdim=True) | (src_last == 0).unsqueeze(1)
+        return torch.where(allowed, distances, torch.full_like(distances, float("inf")))
+
+    def transition_progress(self):
+        """[num_envs] 0 while a gait change waits for touchdown, 0 -> 1 while blending, 1 otherwise."""
+        progress = torch.clamp(self.transition_frame_counts / self.cfg.transition_duration_frames, min=0.0, max=1.0)
+        progress = torch.where(self.is_transitioning, progress, torch.ones_like(progress))
+        return torch.where(self.transition_pending, torch.zeros_like(progress), progress)
 
     def reset(self, env_ids):
+        if self.swing_state_table is not None:
+            for name in ("swing_state", "touchdown_events", "transition_pending", "transition_defer_counts"):
+                value = getattr(self, name).clone()
+                value[env_ids] = 0
+                setattr(self, name, value)
+
         if self.cfg.use_seamless_transitions:
             self.is_transitioning[env_ids] = False
-            self.motionless_envs[env_ids] = True
+            # self.motionless_envs[env_ids] = True
+            temp_envs = self.motionless_envs.clone()
+            temp_envs[env_ids] = True
+            self.motionless_envs = temp_envs
 
         if self.cfg.use_fixed_initialization:
             self.motion_prim_phase[env_ids] = 0.0
             self.motion_prim_frequency[env_ids] = 0.0
         else:
             rand = torch.zeros(len(env_ids), dtype=torch.float, device=self.device)
-            self.motion_prim_phase[env_ids] = rand.uniform_()
-            self.motion_prim_frequency[env_ids] = rand.uniform_(*self.cfg.frequency_idx_range)
+            # self.motion_prim_phase[env_ids] = rand.uniform_()
+            temp_phase = self.motion_prim_phase.clone()
+            temp_phase[env_ids] = rand.uniform_()
+            self.motion_prim_phase = temp_phase
+            # self.motion_prim_frequency[env_ids] = rand.uniform_(*self.cfg.frequency_idx_range)
+            temp_freq = self.motion_prim_frequency.clone()
+            temp_freq[env_ids] = rand.uniform_(*self.cfg.frequency_idx_range)
+            self.motion_prim_frequency = temp_freq
 
         self.motion_prims = self.get_current_motion_prims()
 
@@ -161,6 +281,19 @@ class MotionPrim:
             self.motion_prim_choices = motion_prim_choices.clone().int()
             self.motionless_envs = motionless_envs.clone()
             return
+
+        if self.cfg.defer_transitions_to_touchdown:
+            # Hold gait changes and stops of moving envs until double support or a touchdown
+            moving = ~self.motionless_envs
+            requested = moving & ((motion_prim_choices.int() != self.motion_prim_choices) | motionless_envs)
+            gate_open = (
+                (self.swing_state == 0)
+                | self.touchdown_events
+                | (self.transition_defer_counts >= self.cfg.max_transition_defer_frames)
+            )
+            self.transition_pending = requested & ~gate_open
+            motion_prim_choices = torch.where(self.transition_pending, self.motion_prim_choices, motion_prim_choices.int())
+            motionless_envs = torch.where(self.transition_pending, self.motionless_envs, motionless_envs)
 
         gait_transition_mask = motion_prim_choices.int() != self.motion_prim_choices
         motionless_transition_mask = motionless_envs != self.motionless_envs
@@ -178,7 +311,10 @@ class MotionPrim:
             align_mask = gait_transition_mask & (~self.motionless_envs) & ~motionless_envs
             if torch.any(align_mask):
                 # Lookup the phase of the most similar frame in the new gait
-                current_phase_idx = self.motion_prim_phase[align_mask] * (self.cfg.transition_table_phase_bins - 1)
+                if self.cfg.foot_aware_transitions:
+                    current_phase_idx = self.nominal_frames(self.prev_motion_prim_choices[align_mask], self.motion_prim_phase[align_mask])
+                else:
+                    current_phase_idx = self.motion_prim_phase[align_mask] * (self.cfg.transition_table_phase_bins - 1)
                 self.motion_prim_phase[align_mask] = self.transition_table[self.prev_motion_prim_choices[align_mask], motion_prim_choices[align_mask], current_phase_idx.int()]
 
             # Reset phase and frequency of envs transitioning out of motionless
@@ -222,6 +358,17 @@ class MotionPrim:
             done_mask = self.transition_frame_counts >= self.cfg.transition_duration_frames
             if torch.any(done_mask):
                 self.is_transitioning[done_mask] = False
+
+        # Swing state of the current reference and touchdowns (a swing ending) for deferred gait changes
+        if self.swing_state_table is not None:
+            frames = self.nominal_frames(self.motion_prim_choices, self.motion_prim_phase)
+            swing_state = self.swing_state_table[self.motion_prim_choices.long(), frames]
+            swing_state = torch.where(self.motionless_envs, torch.zeros_like(swing_state), swing_state)
+            self.touchdown_events = (self.swing_state > 0) & (swing_state != self.swing_state)
+            self.swing_state = swing_state
+            self.transition_defer_counts = torch.where(
+                self.transition_pending, self.transition_defer_counts + 1, torch.zeros_like(self.transition_defer_counts)
+            )
 
         # Reset phase and frequency of motionless envs
         if not self.cfg.use_seamless_transitions:

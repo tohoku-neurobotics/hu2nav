@@ -148,3 +148,8 @@ class VAIMPPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         max_grad_norm=1.0,
     )
     
+
+
+@configclass
+class VAIMPMultiGaitPPORunnerCfg(VAIMPPPORunnerCfg):
+    experiment_name = "vaimp_multigait"

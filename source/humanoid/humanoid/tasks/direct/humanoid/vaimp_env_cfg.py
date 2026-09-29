@@ -71,7 +71,7 @@ class VAIMPEnvCfg(AIMPEnvCfg):
         offset=RayCasterCfg.OffsetCfg(pos=(0.05, 0.0, 20.0)),
         ray_alignment="yaw",
         pattern_cfg=patterns.GridPatternCfg(resolution=0.05, size=[0.15, 0.05]),
-        debug_vis=True,
+        debug_vis=False,
         mesh_prim_paths=["/World/ground"],
     )
 
@@ -80,7 +80,7 @@ class VAIMPEnvCfg(AIMPEnvCfg):
         offset=RayCasterCfg.OffsetCfg(pos=(0.05, 0.0, 20.0)),
         ray_alignment="yaw",
         pattern_cfg=patterns.GridPatternCfg(resolution=0.05, size=[0.15, 0.05]),
-        debug_vis=True,
+        debug_vis=False,
         mesh_prim_paths=["/World/ground"],
     )
 
@@ -157,14 +157,11 @@ class VAIMPEnvCfg(AIMPEnvCfg):
 
     # Extra regularization rewards
     ang_vel_reward_scale = -0.1
-    feet_contact_force_reward_scale = -1.0e-4  # -5.0e-4
+    feet_contact_force_reward_scale = -1.0e-3   # -1.0e-4, original 
     feet_slide_reward_scale = -0.25
     undesired_contact_reward_scale = -3.0  # -1.0  # Only applicable when using the G1 model with full collisions
-    joint_pos_limit_reward_scale = -0.0
 
-    # For sim-to-real
-    stationary_turn_reward_scale = -0.0
-    feet_distance_reward_scale = -0.0
+    # For sim-to-real, 2026-04-29_17-06-04, -0.1
     feet_alignment_reward_scale = -0.1
 
     # Visual AI-MP-specific rewards
@@ -200,20 +197,24 @@ class VAIMPEnvCfg(AIMPEnvCfg):
         self.contact_sensor.update_period = self.sim.dt
 
         # Commands
-        self.commands.lin_vel_x_ranges = (0.0, 1.0)
+        self.commands.heading_tracking_envs_prob = 0.7
+        self.commands.lin_vel_x_ranges = (0.0, 1.0)   # original
         self.commands.lin_vel_y_ranges = (0.0, 0.0)
         self.commands.ang_vel_z_ranges = (-1.0, 1.0)
 
         # resample
         self.events.resample_commands.interval_range_s = (0.2, 4)
+        # self.events.resample_commands.interval_range_s = (5, 5)
 
         # Limit motion primitive choice
         self.motion_prim_cfg.motion_data_filenames = {
             "walkslow_loop": "resampled_walkslow_loop_reduce.npz",
+            # "run_loop": "modified_run-hug.npz",
         }
 
         self.motion_prim_cfg.motion_data_vel = {
             "walkslow_loop": 1.0,
+            "run_loop": 1.0,
         }
 
         # Recalculate observation space
@@ -271,27 +272,6 @@ class VAIMPNavEnvCfg(VAIMPEnvCfg):
 
     nav_mode = True
 
-    # terrain = TerrainImporterCfg(
-    #     prim_path="/World/ground",
-    #     terrain_type="generator",
-    #     terrain_generator=ROUGH_TERRAINS_NAV_CFG,  # ROUGH_TERRAINS_CFG for loco, ROUGH_TERRAINS_NAV_CFG for nav
-    #     max_init_terrain_level=5,
-    #     collision_group=-1,
-    #     physics_material=sim_utils.RigidBodyMaterialCfg(
-    #         friction_combine_mode="multiply",
-    #         restitution_combine_mode="multiply",
-    #         static_friction=1.0,
-    #         dynamic_friction=1.0,
-    #     ),
-    #     visual_material=sim_utils.MdlFileCfg(
-    #         mdl_path=f"{ISAACLAB_NUCLEUS_DIR}/Materials/TilesMarbleSpiderWhiteBrickBondHoned/TilesMarbleSpiderWhiteBrickBondHoned.mdl",
-    #         project_uvw=True,
-    #         texture_scale=(0.25, 0.25),
-    #     ),
-    #     debug_vis=False,
-    # )
-    # terrain.terrain_generator.curriculum = enable_curriculum
-
     def __post_init__(self):
         super().__post_init__()
         self.episode_length_s = 50  # same as navigation time limit
@@ -340,27 +320,6 @@ class VAIMPNavDistillEnvCfg(VAIMPEnvCfg):
     distill = True
 
     nav_mode = True
-
-    # terrain = TerrainImporterCfg(
-    #     prim_path="/World/ground",
-    #     terrain_type="generator",
-    #     terrain_generator=ROUGH_TERRAINS_NAV_CFG,  # ROUGH_TERRAINS_CFG for loco, ROUGH_TERRAINS_NAV_CFG for nav
-    #     max_init_terrain_level=5,
-    #     collision_group=-1,
-    #     physics_material=sim_utils.RigidBodyMaterialCfg(
-    #         friction_combine_mode="multiply",
-    #         restitution_combine_mode="multiply",
-    #         static_friction=1.0,
-    #         dynamic_friction=1.0,
-    #     ),
-    #     visual_material=sim_utils.MdlFileCfg(
-    #         mdl_path=f"{ISAACLAB_NUCLEUS_DIR}/Materials/TilesMarbleSpiderWhiteBrickBondHoned/TilesMarbleSpiderWhiteBrickBondHoned.mdl",
-    #         project_uvw=True,
-    #         texture_scale=(0.25, 0.25),
-    #     ),
-    #     debug_vis=False,
-    # )
-    # terrain.terrain_generator.curriculum = enable_curriculum
 
     def __post_init__(self):
         super().__post_init__()
@@ -447,9 +406,9 @@ class VAIMPEnvCfg_PLAY(VAIMPEnvCfg):
         # Fix the motion primitive manager initialization
         self.motion_prim_cfg.use_fixed_initialization = True
 
-        self.commands.lin_vel_x_ranges = (0.0, 1.0)
+        self.commands.lin_vel_x_ranges = (0.0, 0.0)  
         self.commands.lin_vel_y_ranges = (0.0, 0.0)
-        self.commands.ang_vel_z_ranges = (-1.0, 1.0)
+        self.commands.ang_vel_z_ranges = (-0.7, 0.7)
 
 @configclass
 class VAIMPDistillEnvCfg_PLAY(VAIMPDistillEnvCfg):
@@ -497,7 +456,109 @@ class VAIMPDistillEnvCfg_PLAY(VAIMPDistillEnvCfg):
         # Fix the motion primitive manager initialization
         self.motion_prim_cfg.use_fixed_initialization = True
 
-        self.commands.lin_vel_x_ranges = (0.0, 1.0)
+        self.commands.lin_vel_x_ranges = (0.0, 0.0) 
         self.commands.lin_vel_y_ranges = (0.0, 0.0)
-        self.commands.ang_vel_z_ranges = (-1.0, 1.0) 
+        self.commands.ang_vel_z_ranges = (-0.7, 0.7) 
 
+
+
+# Motion primitive files and nominal velocity factors of the gaits
+GAIT_MOTION_PRIMS = {
+    "walkslow_loop": ("resampled_walkslow_loop_reduce.npz", 1.0),
+    # one gait cycle of modified_run-hug.npz, see scripts_loco/trim_reference_cycle.py
+    "run_loop": ("modified_run-hug_cycle.npz", 1.0),
+    # Symmetric in-place turning pair from humanoid_loconavi (kimodo_turning_v3), nominal 0.6 rad/s
+    "turn_left_medium_sym": ("kimodo_turning_v3/resampled_kimodo_turn_left_medium_sym.npz", 0.0),
+    "turn_right_medium_sym": ("kimodo_turning_v3/resampled_kimodo_turn_right_medium_sym.npz", 0.0),
+}
+
+
+def set_motion_prims(cfg, prim_names):
+    """Load the given motion primitives, correcting the observation/state spaces computed in the
+    parent __post_init__ for the size of the one-hot motion primitive choice."""
+    num_prims_before = len(cfg.motion_prim_cfg.motion_data_filenames)
+    cfg.motion_prim_cfg.motion_data_filenames = {name: GAIT_MOTION_PRIMS[name][0] for name in prim_names}
+    cfg.motion_prim_cfg.motion_data_vel = {name: GAIT_MOTION_PRIMS[name][1] for name in prim_names}
+    num_prims_delta = len(prim_names) - num_prims_before
+    cfg.observation_space += num_prims_delta
+    cfg.state_space += num_prims_delta
+
+
+def configure_gaits(cfg, gait_sampling_probs):
+    """Gait-conditioned locomotion: sample walk / run / turn-in-place per command resampling.
+
+    Walk and run track (vx in gait_moving_lin_vel_x_range, wz); turn has vx = 0 and uses the
+    turn left/right reference by the sign of wz, |wz| < 0.1 is standing.
+    """
+    prim_names = [cfg.gait_prims[g] for g in ("walk", "run") if g in gait_sampling_probs]
+    if "turn" in gait_sampling_probs:
+        prim_names += [cfg.gait_prims["turn_left"], cfg.gait_prims["turn_right"]]
+    set_motion_prims(cfg, prim_names)
+    cfg.gait_sampling_probs = gait_sampling_probs
+
+    if "turn" in gait_sampling_probs:
+        # Follow the turn reference's alternating swing feet and do not pivot on a planted foot
+        cfg.gait_contact_match_reward_scale = 3.0
+        cfg.foot_yaw_slip_reward_scale = -1.0
+
+
+def configure_gait_transitions(cfg):
+    """Smooth gait switching: foot-aware phase matching, switching at touchdown, periodic phase
+    encoding and a transition progress observation. Must match between training and deployment."""
+    cfg.motion_prim_cfg.foot_aware_transitions = True
+    cfg.motion_prim_cfg.defer_transitions_to_touchdown = True
+    cfg.phase_encoding_2pi = True
+    if not cfg.use_gait_transition_obs:
+        cfg.use_gait_transition_obs = True
+        cfg.observation_space += 1
+        cfg.state_space += 1
+
+
+def configure_multi_gait(cfg):
+    """One policy for walk, run, turn left and turn right; the gait is part of the command."""
+    configure_gaits(cfg, {"walk": 0.35, "run": 0.35, "turn": 0.3})
+    cfg.gait_moving_lin_vel_x_range = (0.3, 1.0)  # below 0.3 m/s the turn-in-place gait is used
+    configure_gait_transitions(cfg)
+
+
+@configclass
+class VAIMPMultiGaitEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_multi_gait(self)
+
+
+@configclass
+class VAIMPMultiGaitDistillEnvCfg(VAIMPDistillEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_multi_gait(self)
+
+
+@configclass
+class VAIMPMultiGaitEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_multi_gait(self)
+        self.commands.ang_vel_z_ranges = (-0.7, 0.7)
+
+
+@configclass
+class VAIMPMultiGaitDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_multi_gait(self)
+        self.commands.ang_vel_z_ranges = (-0.7, 0.7)
+
+
+@configclass
+class VAIMPNavMultiGaitDistillEnvCfg(VAIMPNavDistillEnvCfg):
+    """Navigation env for the frozen multi-gait student (walk, run, turn left, turn right).
+
+    Commands and gaits come from the navigation loop through AIMPEnv.set_commands.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        set_motion_prims(self, ["walkslow_loop", "run_loop", "turn_left_medium_sym", "turn_right_medium_sym"])
+        configure_gait_transitions(self)

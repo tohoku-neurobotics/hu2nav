@@ -21,6 +21,8 @@ from isaaclab.app import AppLauncher
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="This script demonstrates different legged robots.")
+parser.add_argument("--gait", type=str, default="walk", choices=["walk", "run"],
+                    help="Locomotion gait at or above the rotation threshold (below it, turn in place).")
 # append AppLauncher cli args
 AppLauncher.add_app_launcher_args(parser)
 # parse the arguments
@@ -43,21 +45,25 @@ from isaaclab.sensors import ContactSensor
 from isaaclab.sensors import ContactSensorCfg
 from isaaclab.terrains import TerrainImporter, TerrainImporterCfg
 import isaaclab.utils.math as math_utils
-
 from isaaclab.assets import (
+    ArticulationCfg,
     Articulation,
     RigidObjectCfg,
     RigidObject,
 )
+from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
+from isaaclab.actuators import ImplicitActuatorCfg
 
 from source.humanoid.humanoid.robots.unitree import UNITREE_G1_23DOF_CFG
 from source.humanoid.humanoid.tasks.direct.humanoid.terrains import ROUGH_TERRAINS_CFG
 from modules.motion_prim import MotionPrim, MotionPrimCfg
+from humanoid.tasks.direct.humanoid.vaimp_env_cfg import GAIT_MOTION_PRIMS
+from learn.env_wrapper import gait_view_indices
 
-from environment.env import CrowdSim
+from environment.env_for_visualization import CrowdSim
 
 # --- Define the master seed ---
-GLOBAL_SEED = 3
+GLOBAL_SEED = 4
 ORIGIN_INDEX = 256
 
 # navigation period is 0.2s and locomotion period is 0.02s, so 0.2/0.02=20 locomotion observations are used
@@ -66,6 +72,38 @@ N_LOCO = 10
 NAV_TIME_STEP = 0.2
 OFFSET_X = 4.0
 HIDDEN_SIZE = 256
+# below this navigation linear velocity command, the locomotion policy turns in place with zero linear
+# velocity, because low-speed rotation while walking is unsafe for hardware (feet self-collision)
+ROTATION_LINEAR_VEL_THRESHOLD = 0.3
+# motion primitives of the multi-gait policy, in the order of VAIMP-Nav-MultiGait-Distill-v0
+MOTION_PRIM_NAMES = ["walkslow_loop", "run_loop", "turn_left_medium_sym", "turn_right_medium_sym"]
+WALK_PRIM_ID = 0
+RUN_PRIM_ID = 1
+TURN_LEFT_PRIM_ID = 2
+TURN_RIGHT_PRIM_ID = 3
+MOVING_PRIM_ID = {"walk": WALK_PRIM_ID, "run": RUN_PRIM_ID}[args_cli.gait]
+# locomotion observation: base angular velocity (3), projected gravity (3), joint positions (23),
+# joint velocities (23), velocity commands (3), then the gait block (motion primitive one-hot + motionless flag)
+GAIT_BLOCK_START = 3 + 3 + 23 + 23 + 3
+
+def select_gait(commands_nav):
+    """(vx, vy, wz) navigation commands -> locomotion commands and motion primitive (gait) ids."""
+    use_turn = commands_nav[:, 0] < ROTATION_LINEAR_VEL_THRESHOLD
+    commands_loco = commands_nav.clone()
+    commands_loco[use_turn, 0] = 0.0
+    turn_prim_ids = torch.where(commands_loco[:, 2] < 0.0, TURN_RIGHT_PRIM_ID, TURN_LEFT_PRIM_ID)
+    prim_ids = torch.where(use_turn, turn_prim_ids, MOVING_PRIM_ID)
+    return commands_loco, prim_ids
+
+def set_commands(commands, velocity_commands, prim_ids, num_motion_prims):
+    """Same as AIMPEnv.set_commands: velocity commands, one-hot gait and motionless flag."""
+    commands[:, :3] = velocity_commands
+    commands[:, 3:-1] = torch.nn.functional.one_hot(prim_ids.long(), num_classes=num_motion_prims).float()
+    motionless = torch.logical_and(torch.norm(commands[:, :2], dim=1) < 1e-6, torch.abs(commands[:, 2]) < 1e-1)
+    commands[motionless, -num_motion_prims - 1:] = 0.0
+    commands[:, -1] = torch.where(motionless, 1.0, 0.0)
+    commands[motionless, 2] = 0.0
+
 
 def design_scene(obs_dict_nav, human_num, static_obstacle_num):
     """Designs the scene."""
@@ -89,14 +127,19 @@ def design_scene(obs_dict_nav, human_num, static_obstacle_num):
     terrain_importer = TerrainImporter(terrain_cfg)
     sim_utils.create_prim("/World/OriginG1", "Xform", translation=terrain_importer.env_origins[ORIGIN_INDEX])
 
-    object_H1_pose = (10.0, 0.0, 0.8)
-    object_H2_pose = (-10.0, 0.0, 0.8)
-    object_H3_pose = (10.0, -10.0, 0.8)
-    object_H4_pose = (10.0, 10.0, 0.8)
+    humanoid_H1_pose = (10.0, 0.0, 1.54)
+    humanoid_H2_pose = (-10.0, 0.0, 1.54)
+    humanoid_H3_pose = (10.0, -10.0, 1.54)
+    humanoid_H4_pose = (10.0, 10.0, 1.54)
+    humanoid_H5_pose = (15.0, 0.0, 1.54)
+    humanoid_H6_pose = (-15.0, 0.0, 1.54)
+    humanoid_H7_pose = (15.0, -15.0, 1.54)
+    humanoid_H8_pose = (15.0, 15.0, 1.54)
 
     object_S1_pose = (20.0, 0.0, 0.8)
     object_S2_pose = (-20.0, 0.0, 0.8)
     object_S3_pose = (20.0, -20.0, 0.8)
+    object_goal_pose = (20.0, 20.0, 0.4)
 
     radii_object = 0.3 * np.ones(3, dtype=np.float64)
     obstacles = obs_dict_nav['obstacles']
@@ -104,79 +147,18 @@ def design_scene(obs_dict_nav, human_num, static_obstacle_num):
     for i in range(human_num, human_num + static_obstacle_num):
         radii_object[i - human_num] = obstacles[i, 2]
 
-    object_H1_cfg = RigidObjectCfg(
-        prim_path="/World/OriginG1/object_H1",
-        collision_group=-1,
-        spawn=sim_utils.CylinderCfg(
-            radius=0.3,
-            height=1.0,
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 0.0, 1.0), metallic=0.2),
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(
-                solver_position_iteration_count=4, solver_velocity_iteration_count=0, disable_gravity=True
-            ),
-            mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
-        ),
-        init_state=RigidObjectCfg.InitialStateCfg(pos=object_H1_pose),
-    )
-    object_H2_cfg = RigidObjectCfg(
-        prim_path="/World/OriginG1/object_H2",
-        collision_group=-1,
-        spawn=sim_utils.CylinderCfg(
-            radius=0.3,
-            height=1.0,
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 0.0, 1.0), metallic=0.2),
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(
-                solver_position_iteration_count=4, solver_velocity_iteration_count=0, disable_gravity=True
-            ),
-            mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
-        ),
-        init_state=RigidObjectCfg.InitialStateCfg(pos=object_H2_pose),
-    )
-    object_H3_cfg = RigidObjectCfg(
-        prim_path="/World/OriginG1/object_H3",
-        collision_group=-1,
-        spawn=sim_utils.CylinderCfg(
-            radius=0.3,
-            height=1.0,
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 0.0, 1.0), metallic=0.2),
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(
-                solver_position_iteration_count=4, solver_velocity_iteration_count=0, disable_gravity=True
-            ),
-            mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
-        ),
-        init_state=RigidObjectCfg.InitialStateCfg(pos=object_H3_pose),
-    )
-    object_H4_cfg = RigidObjectCfg(
-        prim_path="/World/OriginG1/object_H4",
-        collision_group=-1,
-        spawn=sim_utils.CylinderCfg(
-            radius=0.3,
-            height=1.0,
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 0.0, 1.0), metallic=0.2),
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(
-                solver_position_iteration_count=4, solver_velocity_iteration_count=0, disable_gravity=True
-            ),
-            mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
-        ),
-        init_state=RigidObjectCfg.InitialStateCfg(pos=object_H4_pose),
-    )
-
     object_S1_cfg = RigidObjectCfg(
         prim_path="/World/OriginG1/object_S1",
         collision_group=-1,
         spawn=sim_utils.CylinderCfg(
-            radius=0.3,
+            radius=radii_object[0],
             height=1.0,
             visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.0, 0.0, 0.0), metallic=0.2),
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
                 solver_position_iteration_count=4, solver_velocity_iteration_count=0, disable_gravity=True
             ),
             mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
+            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=False),
         ),
         init_state=RigidObjectCfg.InitialStateCfg(pos=object_S1_pose),
     )
@@ -184,14 +166,14 @@ def design_scene(obs_dict_nav, human_num, static_obstacle_num):
         prim_path="/World/OriginG1/object_S2",
         collision_group=-1,
         spawn=sim_utils.CylinderCfg(
-            radius=0.3,
+            radius=radii_object[1],
             height=1.0,
             visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.0, 0.0, 0.0), metallic=0.2),
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
                 solver_position_iteration_count=4, solver_velocity_iteration_count=0, disable_gravity=True
             ),
             mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
+            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=False),
         ),
         init_state=RigidObjectCfg.InitialStateCfg(pos=object_S2_pose),
     )
@@ -199,27 +181,275 @@ def design_scene(obs_dict_nav, human_num, static_obstacle_num):
         prim_path="/World/OriginG1/object_S3",
         collision_group=-1,
         spawn=sim_utils.CylinderCfg(
-            radius=0.3,
+            radius=radii_object[2],
             height=1.0,
             visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.0, 0.0, 0.0), metallic=0.2),
             rigid_props=sim_utils.RigidBodyPropertiesCfg(
                 solver_position_iteration_count=4, solver_velocity_iteration_count=0, disable_gravity=True
             ),
             mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
-            collision_props=sim_utils.CollisionPropertiesCfg(),
+            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=False),
         ),
         init_state=RigidObjectCfg.InitialStateCfg(pos=object_S3_pose),
     )
-    object_H1 = RigidObject(object_H1_cfg)
-    object_H2 = RigidObject(object_H2_cfg)
-    object_H3 = RigidObject(object_H3_cfg)
-    object_H4 = RigidObject(object_H4_cfg)
+    object_goal_cfg = RigidObjectCfg(
+        prim_path="/World/OriginG1/object_goal",
+        collision_group=-1,
+        spawn=sim_utils.CylinderCfg(
+            radius=0.3,
+            height=0.3,
+            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.0, 1.0, 0.0), metallic=0.2),
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                solver_position_iteration_count=4, solver_velocity_iteration_count=0, disable_gravity=True
+            ),
+            mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
+            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=False),
+        ),
+        init_state=RigidObjectCfg.InitialStateCfg(pos=object_goal_pose),
+    )
+
     object_S1 = RigidObject(object_S1_cfg)
     object_S2 = RigidObject(object_S2_cfg)
     object_S3 = RigidObject(object_S3_cfg)
+    object_goal = RigidObject(object_goal_cfg)
 
     # -- Robot
     unitree_g1 = Articulation(UNITREE_G1_23DOF_CFG.replace(prim_path="/World/OriginG1/Robot"))
+    humanoid_actuators={
+        "body": ImplicitActuatorCfg(
+            joint_names_expr=[".*"],
+            stiffness={
+                ".*_waist.*": 20.0,
+                ".*_upper_arm.*": 10.0,
+                "pelvis": 10.0,
+                ".*_lower_arm": 2.0,
+                ".*_thigh:0": 10.0,
+                ".*_thigh:1": 20.0,
+                ".*_thigh:2": 10.0,
+                ".*_shin": 5.0,
+                ".*_foot.*": 2.0,
+            },
+            damping={
+                ".*_waist.*": 5.0,
+                ".*_upper_arm.*": 5.0,
+                "pelvis": 5.0,
+                ".*_lower_arm": 1.0,
+                ".*_thigh:0": 5.0,
+                ".*_thigh:1": 5.0,
+                ".*_thigh:2": 5.0,
+                ".*_shin": 0.1,
+                ".*_foot.*": 1.0,
+            },
+            velocity_limit_sim={".*": 100.0},
+        ),
+    }
+    # joint_pos = {
+    #     'lower_waist:0': 0.0, 'lower_waist:1': 0.0, 'right_upper_arm:0': 0.0, 'right_upper_arm:2': 0.0, 
+    #     'left_upper_arm:0': 0.0, 'left_upper_arm:2': 0.0, 'pelvis': 0.0, 'right_lower_arm': 0.0, 'left_lower_arm': 0.0, 
+    #     'right_thigh:0': 0.0, 'right_thigh:1': 0.0, 'right_thigh:2': 0.0, 
+    #     'left_thigh:0': 0.0, 'left_thigh:1': 0.0, 'left_thigh:2': 0.0, 
+    #     'right_shin': 0.0, 'left_shin': 0.0, 'right_foot:0': 0.0, 'right_foot:1': 0.0, 'left_foot:0': 0.0, 'left_foot:1': 0.0
+    # }
+    humanoid_H1_cfg: ArticulationCfg = ArticulationCfg(
+        prim_path="/World/OriginG1/humanoid_H1",
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/IsaacSim/Humanoid/humanoid_instanceable.usd",
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                disable_gravity=True,
+                max_depenetration_velocity=10.0,
+                enable_gyroscopic_forces=True,
+            ),
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=True,
+                solver_position_iteration_count=4,
+                solver_velocity_iteration_count=0,
+                sleep_threshold=0.005,
+                stabilization_threshold=0.001,
+            ),
+            copy_from_source=False,
+        ),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=humanoid_H1_pose,
+            joint_pos={".*": 0.0},
+        ),
+        actuators=humanoid_actuators,
+    )
+    humanoid_H2_cfg: ArticulationCfg = ArticulationCfg(
+        prim_path="/World/OriginG1/humanoid_H2",
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/IsaacSim/Humanoid/humanoid_instanceable.usd",
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                disable_gravity=True,
+                max_depenetration_velocity=10.0,
+                enable_gyroscopic_forces=True,
+            ),
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=True,
+                solver_position_iteration_count=4,
+                solver_velocity_iteration_count=0,
+                sleep_threshold=0.005,
+                stabilization_threshold=0.001,
+            ),
+            copy_from_source=False,
+        ),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=humanoid_H2_pose,
+            joint_pos={".*": 0.0},
+        ),
+        actuators=humanoid_actuators,
+    )
+    humanoid_H3_cfg: ArticulationCfg = ArticulationCfg(
+        prim_path="/World/OriginG1/humanoid_H3",
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/IsaacSim/Humanoid/humanoid_instanceable.usd",
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                disable_gravity=True,
+                max_depenetration_velocity=10.0,
+                enable_gyroscopic_forces=True,
+            ),
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=True,
+                solver_position_iteration_count=4,
+                solver_velocity_iteration_count=0,
+                sleep_threshold=0.005,
+                stabilization_threshold=0.001,
+            ),
+            copy_from_source=False,
+        ),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=humanoid_H3_pose,
+            joint_pos={".*": 0.0},
+        ),
+        actuators=humanoid_actuators,
+    )
+    humanoid_H4_cfg: ArticulationCfg = ArticulationCfg(
+        prim_path="/World/OriginG1/humanoid_H4",
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/IsaacSim/Humanoid/humanoid_instanceable.usd",
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                disable_gravity=True,
+                max_depenetration_velocity=10.0,
+                enable_gyroscopic_forces=True,
+            ),
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=True,
+                solver_position_iteration_count=4,
+                solver_velocity_iteration_count=0,
+                sleep_threshold=0.005,
+                stabilization_threshold=0.001,
+            ),
+            copy_from_source=False,
+        ),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=humanoid_H4_pose,
+            joint_pos={".*": 0.0},
+        ),
+        actuators=humanoid_actuators,
+    )
+    humanoid_H5_cfg: ArticulationCfg = ArticulationCfg(
+        prim_path="/World/OriginG1/humanoid_H5",
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/IsaacSim/Humanoid/humanoid_instanceable.usd",
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                disable_gravity=True,
+                max_depenetration_velocity=10.0,
+                enable_gyroscopic_forces=True,
+            ),
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=True,
+                solver_position_iteration_count=4,
+                solver_velocity_iteration_count=0,
+                sleep_threshold=0.005,
+                stabilization_threshold=0.001,
+            ),
+            copy_from_source=False,
+        ),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=humanoid_H5_pose,
+            joint_pos={".*": 0.0},
+        ),
+        actuators=humanoid_actuators,
+    )
+    humanoid_H6_cfg: ArticulationCfg = ArticulationCfg(
+        prim_path="/World/OriginG1/humanoid_H6",
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/IsaacSim/Humanoid/humanoid_instanceable.usd",
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                disable_gravity=True,
+                max_depenetration_velocity=10.0,
+                enable_gyroscopic_forces=True,
+            ),
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=True,
+                solver_position_iteration_count=4,
+                solver_velocity_iteration_count=0,
+                sleep_threshold=0.005,
+                stabilization_threshold=0.001,
+            ),
+            copy_from_source=False,
+        ),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=humanoid_H6_pose,
+            joint_pos={".*": 0.0},
+        ),
+        actuators=humanoid_actuators,
+    )
+    humanoid_H7_cfg: ArticulationCfg = ArticulationCfg(
+        prim_path="/World/OriginG1/humanoid_H7",
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/IsaacSim/Humanoid/humanoid_instanceable.usd",
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                disable_gravity=True,
+                max_depenetration_velocity=10.0,
+                enable_gyroscopic_forces=True,
+            ),
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=True,
+                solver_position_iteration_count=4,
+                solver_velocity_iteration_count=0,
+                sleep_threshold=0.005,
+                stabilization_threshold=0.001,
+            ),
+            copy_from_source=False,
+        ),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=humanoid_H7_pose,
+            joint_pos={".*": 0.0},
+        ),
+        actuators=humanoid_actuators,
+    )
+    humanoid_H8_cfg: ArticulationCfg = ArticulationCfg(
+        prim_path="/World/OriginG1/humanoid_H8",
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=f"{ISAAC_NUCLEUS_DIR}/Robots/IsaacSim/Humanoid/humanoid_instanceable.usd",
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                disable_gravity=True,
+                max_depenetration_velocity=10.0,
+                enable_gyroscopic_forces=True,
+            ),
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=True,
+                solver_position_iteration_count=4,
+                solver_velocity_iteration_count=0,
+                sleep_threshold=0.005,
+                stabilization_threshold=0.001,
+            ),
+            copy_from_source=False,
+        ),
+        init_state=ArticulationCfg.InitialStateCfg(
+            pos=humanoid_H8_pose,
+            joint_pos={".*": 0.0},
+        ),
+        actuators=humanoid_actuators,
+    )
+    humanoid_H1: Articulation = Articulation(humanoid_H1_cfg)
+    humanoid_H2: Articulation = Articulation(humanoid_H2_cfg)
+    humanoid_H3: Articulation = Articulation(humanoid_H3_cfg)
+    humanoid_H4: Articulation = Articulation(humanoid_H4_cfg)
+    humanoid_H5: Articulation = Articulation(humanoid_H5_cfg)
+    humanoid_H6: Articulation = Articulation(humanoid_H6_cfg)
+    humanoid_H7: Articulation = Articulation(humanoid_H7_cfg)
+    humanoid_H8: Articulation = Articulation(humanoid_H8_cfg)
 
     contact_sensor_cfg: ContactSensorCfg = ContactSensorCfg(
         prim_path="/World/OriginG1/Robot/.*", history_length=3, track_air_time=True
@@ -229,13 +459,18 @@ def design_scene(obs_dict_nav, human_num, static_obstacle_num):
     scene_entities = {
         "unitree_g1": unitree_g1,
         # "object_collection": object_collection,
-        "object_H1": object_H1, 
-        "object_H2": object_H2, 
-        "object_H3": object_H3, 
-        "object_H4": object_H4, 
+        "humanoid_H1": humanoid_H1, 
+        "humanoid_H2": humanoid_H2, 
+        "humanoid_H3": humanoid_H3, 
+        "humanoid_H4": humanoid_H4, 
+        "humanoid_H5": humanoid_H5, 
+        "humanoid_H6": humanoid_H6, 
+        "humanoid_H7": humanoid_H7, 
+        "humanoid_H8": humanoid_H8, 
         "object_S1": object_S1, 
         "object_S2": object_S2, 
         "object_S3": object_S3, 
+        "object_goal": object_goal
     }
     return scene_entities, contact_sensor, terrain_importer.env_origins
 
@@ -244,7 +479,7 @@ def object_local_2_w(object_local_pose, init_humanoid_pose_w):
     s_theta = torch.sin(init_humanoid_pose_w[:, 2])
     x = object_local_pose[:, 0] * c_theta - object_local_pose[:, 1] * s_theta + init_humanoid_pose_w[:, 0]
     y = object_local_pose[:, 0] * s_theta + object_local_pose[:, 1] * c_theta + init_humanoid_pose_w[:, 1]
-    theta = object_local_pose[:, 2] - init_humanoid_pose_w[:, 2]
+    theta = object_local_pose[:, 2] + init_humanoid_pose_w[:, 2]
     theta[theta < -math.pi] += (math.pi * 2.0)
     theta[theta > math.pi] -= (math.pi * 2.0)
     return torch.stack([x, y, theta], dim=1)
@@ -299,57 +534,58 @@ def reset_robot(robot: Articulation, origin: torch.Tensor, device: torch.device)
     robot.reset()
     ############ reset robot ###############
 
-def set_object_collection(scene_entities, obs_dict_nav, human_num, static_obstacle_num, init_humanoid_pose_w, device):
+def set_obstacles(scene_entities, obs_dict_nav, human_num, static_obstacle_num, init_humanoid_pose_w, device):
     obstacles = obs_dict_nav['obstacles']
     
     for i in range(human_num):
-        if i == 0:
-            object_state = scene_entities["object_H1"].data.default_root_state.clone()
-        elif i == 1:
-            object_state = scene_entities["object_H2"].data.default_root_state.clone()
-        elif i == 2:
-            object_state = scene_entities["object_H3"].data.default_root_state.clone()
+        humanoid_id = 'humanoid_H' + str(i + 1)
+        object_state = scene_entities[humanoid_id].data.default_root_state.clone()
+        joint_pos = scene_entities[humanoid_id].data.default_joint_pos.clone()
+        joint_vel = scene_entities[humanoid_id].data.default_joint_vel.clone()
+        if obstacles[i, 3] == 0 and obstacles[i, 4] == 0:  # both vx and vy are zero
+            theta_local = 0.0
         else:
-            object_state = scene_entities["object_H4"].data.default_root_state.clone()
-        pose_local = torch.tensor([obstacles[i, 0], obstacles[i, 1], 0.0], dtype=torch.float32, device=device)
+            theta_local = np.arctan2(obstacles[i, 4], obstacles[i, 3])
+        pose_local = torch.tensor([obstacles[i, 0], obstacles[i, 1], theta_local], dtype=torch.float32, device=device)
         pose_local = pose_local.unsqueeze(0)
         pose_global_isaac = object_local_2_w(pose_local, init_humanoid_pose_w)
+        roll = torch.zeros_like(pose_global_isaac[:, 2], dtype=torch.float32, device=device)
+        pitch = torch.zeros_like(pose_global_isaac[:, 2], dtype=torch.float32, device=device)
+        quat = math_utils.quat_from_euler_xyz(roll, pitch, pose_global_isaac[:, 2])
         object_state[:, :2] = pose_global_isaac[:, :2]
-        if i == 0:
-            scene_entities["object_H1"].write_root_link_pose_to_sim(object_state[:, :7])
-            scene_entities["object_H1"].write_root_link_velocity_to_sim(object_state[:, 7:])
-        elif i == 1:
-            scene_entities["object_H2"].write_root_link_pose_to_sim(object_state[:, :7])
-            scene_entities["object_H2"].write_root_link_velocity_to_sim(object_state[:, 7:])
-        elif i == 2:
-            scene_entities["object_H3"].write_root_link_pose_to_sim(object_state[:, :7])
-            scene_entities["object_H3"].write_root_link_velocity_to_sim(object_state[:, 7:])
-        else:
-            scene_entities["object_H4"].write_root_link_pose_to_sim(object_state[:, :7])
-            scene_entities["object_H4"].write_root_link_velocity_to_sim(object_state[:, 7:])
+        object_state[:, 3:7] = quat
+        joint_pos[:, 10] = -0.3
+        joint_pos[:, 13] = 0.3
+
+        scene_entities[humanoid_id].write_root_link_pose_to_sim(object_state[:, :7])
+        scene_entities[humanoid_id].write_root_link_velocity_to_sim(object_state[:, 7:])
+        scene_entities[humanoid_id].write_joint_state_to_sim(joint_pos, joint_vel)
+      
     for j in range(static_obstacle_num):
-        if j == 0:
-            object_state = scene_entities["object_S1"].data.default_root_state.clone()
-        elif j == 1:
-            object_state = scene_entities["object_S2"].data.default_root_state.clone()
-        else:
-            object_state = scene_entities["object_S3"].data.default_root_state.clone()
+        object_id = 'object_S' + str(j + 1)
+        object_state = scene_entities[object_id].data.default_root_state.clone()
+      
         pose_local = torch.tensor([obstacles[human_num + j, 0], obstacles[human_num + j, 1], 0.0], dtype=torch.float32, device=device)
         pose_local = pose_local.unsqueeze(0)
         pose_global_isaac = object_local_2_w(pose_local, init_humanoid_pose_w)
         object_state[:, :2] = pose_global_isaac[:, :2]
-        if j == 0:
-            scene_entities["object_S1"].write_root_link_pose_to_sim(object_state[:, :7])
-            scene_entities["object_S1"].write_root_link_velocity_to_sim(object_state[:, 7:])
-        elif j == 1:
-            scene_entities["object_S2"].write_root_link_pose_to_sim(object_state[:, :7])
-            scene_entities["object_S2"].write_root_link_velocity_to_sim(object_state[:, 7:])
-        else:
-            scene_entities["object_S3"].write_root_link_pose_to_sim(object_state[:, :7])
-            scene_entities["object_S3"].write_root_link_velocity_to_sim(object_state[:, 7:])
+
+        scene_entities[object_id].write_root_link_pose_to_sim(object_state[:, :7])
+        scene_entities[object_id].write_root_link_velocity_to_sim(object_state[:, 7:])
+
+    object_state = scene_entities["object_goal"].data.default_root_state.clone()
+    pose_local = torch.tensor([4.0, 0.0, 0.0], dtype=torch.float32, device=device)  # local goal position is fixed
+    pose_local = pose_local.unsqueeze(0)
+    pose_global_isaac = object_local_2_w(pose_local, init_humanoid_pose_w)
+    object_state[:, :2] = pose_global_isaac[:, :2]
+    scene_entities["object_goal"].write_root_link_pose_to_sim(object_state[:, :7])
+    scene_entities["object_goal"].write_root_link_velocity_to_sim(object_state[:, 7:])
 
 def get_robot_observation_pose(robot: Articulation, commands: torch.Tensor, actions: torch.Tensor, motion_prim: MotionPrim, 
                                actuated_joint_ids: list[int]):
+    # switch gaits as in AIMPEnv._get_observations (blending, foot-aware phase matching, waiting for touchdown)
+    motion_prim.update_state_from_commands(torch.argmax(commands[:, 3:-1], dim=1), commands[:, -1] != 0.0)
+
     sensory_obs = {
         "base_ang_vel": robot.data.root_ang_vel_b.clone(),
         "base_projected_gravity": robot.data.projected_gravity_b.clone(),
@@ -363,11 +599,13 @@ def get_robot_observation_pose(robot: Articulation, commands: torch.Tensor, acti
 
     # motion primitive deviations (num_joints), sine and cosine of phase (2), frequency (1)
     motion_prim_deviations = robot.data.joint_pos[:, actuated_joint_ids] - motion_prim.get_current_motion_prims()
-    motion_prim_phases = torch.stack([torch.sin(motion_prim.motion_prim_phase), torch.cos(motion_prim.motion_prim_phase)], dim=-1)
+    phase_angle = 2.0 * math.pi * motion_prim.motion_prim_phase
+    motion_prim_phases = torch.stack([torch.sin(phase_angle), torch.cos(phase_angle)], dim=-1)
     motion_prim_freqs = motion_prim.motion_prim_frequency.clone().unsqueeze(-1)
     motion_prim_freqs = 2.0 * (motion_prim_freqs - motion_prim.cfg.frequency_idx_range[0]) / \
         (motion_prim.cfg.frequency_idx_range[1] - motion_prim.cfg.frequency_idx_range[0]) - 1.0
-    obs = torch.cat([obs, motion_prim_deviations, motion_prim_phases, motion_prim_freqs], dim=-1)
+    transition_progress = motion_prim.transition_progress().unsqueeze(-1)
+    obs = torch.cat([obs, motion_prim_deviations, motion_prim_phases, motion_prim_freqs, transition_progress], dim=-1)
     
     xy_w = robot.data.root_pos_w[:, :2]  # (num_envs, 2)
     w, x, y, z = robot.data.root_quat_w.unbind(-1)
@@ -398,24 +636,26 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
     base_id, _ = contact_sensor.find_bodies("torso_link")
     
     motion_prim.reset(env_ids)
-    #  x and y-axis linear velocity, yaw angular velocity commands, one-hot motion primitive choice
+    #  x and y-axis linear velocity, yaw angular velocity commands, one-hot motion primitive choice, motionless flag
     commands_loco = torch.zeros(1, 3 + motion_prim.num_motion_prims + 1, device=device)
-    motion_prim_choice = torch.randint(0, motion_prim.num_motion_prims, (len(env_ids), ), device=device)
-    commands_loco[env_ids, 3:-1] = torch.nn.functional.one_hot(motion_prim_choice, num_classes=motion_prim.num_motion_prims).float()
+    # zero commands at reset: turn-in-place gait, standing still
+    set_commands(commands_loco, torch.zeros(1, 3, device=device),
+                 torch.full((1,), TURN_LEFT_PRIM_ID, dtype=torch.long, device=device), motion_prim.num_motion_prims)
     actions_loco = torch.zeros(1, 23 + 1, device=device)  # one is gait frequency
-    motion_prim.update_state_from_commands(torch.argmax(commands_loco[:, 3:-1], dim=1), commands_loco[:, -1] != 0.0)
     obs_loco, robot_global_pose_isaac = get_robot_observation_pose(robot, commands_loco, actions_loco, motion_prim, actuated_joint_ids)
 
     init_humanoid_pose_w = compute_init_humanoid_pose_w(robot_global_pose_isaac)
     global_humanoid_pose_nav = humanoid_w_2_init(robot_global_pose_isaac, init_humanoid_pose_w)
 
-    set_object_collection(scene_entities, obs_dict_nav, env_nav.human_num, env_nav.static_obstacle_num, init_humanoid_pose_w, device)
+    set_obstacles(scene_entities, obs_dict_nav, env_nav.human_num, env_nav.static_obstacle_num, init_humanoid_pose_w, device)
     
     # num_layers, current_batch_size, hidden_size,
     humanoid_hidden_states = torch.zeros(1, 1, HIDDEN_SIZE, device=device)
     humanoid_cell_states = torch.zeros(1, 1, HIDDEN_SIZE, device=device)
     hidden = (humanoid_hidden_states, humanoid_cell_states)
-    humanoid = torch.cat((obs_loco, humanoid_hidden_states.detach().clone().squeeze(0)), dim=-1)
+    # the navigation policy sees the locomotion observation without the gait block
+    humanoid_obs_indices = gait_view_indices(obs_loco.shape[-1], GAIT_BLOCK_START, motion_prim.num_motion_prims, None).to(device)
+    humanoid = torch.cat((obs_loco[:, humanoid_obs_indices], humanoid_hidden_states.detach().clone().squeeze(0)), dim=-1)
 
     lidar = obs_dict_nav['lidar']
     goal_action = obs_dict_nav['goal_action']
@@ -430,9 +670,11 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
         actions_mean = actor(state)
         scaled_action = scale_action(actions_mean)
         zeros = torch.zeros(scaled_action.shape[0], 1, device=device)
-        commands_for_loco = torch.cat((scaled_action[:, :1], zeros, scaled_action[:, 1:]), dim=1)
-        commands_loco[:, :3] = commands_for_loco
-        obs_loco[:, 52:55] = commands_for_loco
+        commands_nav = torch.cat((scaled_action[:, :1], zeros, scaled_action[:, 1:]), dim=1)
+        # low linear velocity: turn in place with zero linear velocity, otherwise walk or run
+        commands_for_loco, prim_ids = select_gait(commands_nav)
+        set_commands(commands_loco, commands_for_loco, prim_ids, motion_prim.num_motion_prims)
+        obs_loco, robot_global_pose_isaac = get_robot_observation_pose(robot, commands_loco, actions_loco, motion_prim, actuated_joint_ids)
         died = torch.zeros(1, dtype=torch.bool, device=device)
         for j in range(N_LOCO):
             actions_loco, hidden = loco(obs_loco, hidden)
@@ -474,11 +716,11 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
 
         obs_dict_nav, _, terminated_nav, truncated_nav, info_nav = env_nav.step(actions_nav_update)
 
-        set_object_collection(scene_entities, obs_dict_nav, env_nav.human_num, env_nav.static_obstacle_num, init_humanoid_pose_w, device)
+        set_obstacles(scene_entities, obs_dict_nav, env_nav.human_num, env_nav.static_obstacle_num, init_humanoid_pose_w, device)
 
         lidar = obs_dict_nav['lidar']
         goal_action = obs_dict_nav['goal_action']
-        humanoid = torch.cat((obs_loco, humanoid_hidden_states.detach().clone().squeeze(0)), dim=-1)
+        humanoid = torch.cat((obs_loco[:, humanoid_obs_indices], humanoid_hidden_states.detach().clone().squeeze(0)), dim=-1)
         lidar = torch.from_numpy(lidar).to(device).float().unsqueeze(0)
         goal_action = torch.from_numpy(goal_action).to(device).float().unsqueeze(0)
         if terminated_nav or truncated_nav:
@@ -498,8 +740,13 @@ def main():
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(GLOBAL_SEED)
 
-    path_nav = './logs/nav/asymmetric_rl/2026-06-15_18-48-30/exported'
-    path_loco = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/exported'
+    # walk-only policies used before the multi-gait policy
+    # path_nav = './logs/nav/asymmetric_rl/2026-06-15_18-48-30/exported'
+    # path_loco = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/exported'
+    # TODO: navigation policy trained by train_lidar.py with the multi-gait policy, exported by play_lidar.py
+    path_nav = ''
+    # TODO: multi-gait student (VAIMP-MultiGait-Distill-v0) exported by scripts_loco/rsl_rl/play.py
+    path_loco = ''
     filename_encoder_humanoid = 'encoder_humanoid.pt'
     filename_encoder_lidar = 'encoder_lidar.pt'
     filename_actor = 'actor.pt'
@@ -564,14 +811,12 @@ def main():
     ]
     actuated_joint_ids, _ = robot.find_joints(actuated_joint_names)
 
+    # same motion primitives and gait transitions as VAIMP-Nav-MultiGait-Distill-v0
     motion_prim_cfg: MotionPrimCfg = MotionPrimCfg()
-    motion_prim_cfg.motion_data_filenames = {
-        "walkslow_loop": "resampled_walkslow_loop_reduce.npz",
-    }
-
-    motion_prim_cfg.motion_data_vel = {
-        "walkslow_loop": 1.0,
-    }
+    motion_prim_cfg.motion_data_filenames = {name: GAIT_MOTION_PRIMS[name][0] for name in MOTION_PRIM_NAMES}
+    motion_prim_cfg.motion_data_vel = {name: GAIT_MOTION_PRIMS[name][1] for name in MOTION_PRIM_NAMES}
+    motion_prim_cfg.foot_aware_transitions = True
+    motion_prim_cfg.defer_transitions_to_touchdown = True
     motion_prim = MotionPrim(
             motionless_pose=robot.data.default_joint_pos[0, actuated_joint_ids],
             device=device,
@@ -580,6 +825,13 @@ def main():
             cfg=motion_prim_cfg,
         )
     
+    # joint_names = scene_entities["humanoid_H1"].joint_names
+    # print("Joint Names:", joint_names)
+    # Joint Names: ['lower_waist:0', 'lower_waist:1', 'right_upper_arm:0', 'right_upper_arm:2', 
+    # 'left_upper_arm:0', 'left_upper_arm:2', 'pelvis', 'right_lower_arm', 'left_lower_arm', 
+    # 'right_thigh:0', 'right_thigh:1', 'right_thigh:2', 'left_thigh:0', 'left_thigh:1', 'left_thigh:2', 
+    # 'right_shin', 'left_shin', 'right_foot:0', 'right_foot:1', 'left_foot:0', 'left_foot:1']
+
     # Run the simulator
     run_simulator(sim, robot, scene_entities,
                   contact_sensor, origin, 

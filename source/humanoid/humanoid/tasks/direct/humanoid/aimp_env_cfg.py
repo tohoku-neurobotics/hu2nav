@@ -138,12 +138,35 @@ class AIMPEnvCfg(G1FlatEnvCfg):
     feet_contact_force_reward_scale = -1.0e-3
     feet_slide_reward_scale = -0.25
     undesired_contact_reward_scale = -1.0  # Only applicable when using the G1 model with full collisions
-    joint_pos_limit_reward_scale = -2.0
 
     # For sim-to-real
-    stationary_turn_reward_scale = -0.1
-    feet_distance_reward_scale = -0.25
     feet_alignment_reward_scale = 0.0
+
+    # Reference foot-schedule shaping (0 disables). gait_contact_match rewards the fraction of feet
+    # whose contact state matches the reference's FK swing/stance schedule while turning;
+    # foot_yaw_slip penalizes |yaw rate| of feet in contact (pivoting on a planted foot).
+    gait_contact_match_reward_scale = 0.0
+    foot_yaw_slip_reward_scale = 0.0
+    gait_schedule_lift_threshold = 0.015  # m above the lower foot's sole
+    gait_schedule_turning_threshold = 0.1  # rad/s yaw command that activates matching
+
+    # Gait-conditioned command sampling (None: pick motion primitives uniformly at random).
+    # Probabilities over "walk", "run" and "turn". Walk/run sample vx from gait_moving_lin_vel_x_range;
+    # turn has vx = 0 and uses the turn_left/turn_right primitive by the sign of wz (|wz| < 0.1: standing).
+    gait_sampling_probs: dict | None = None
+    # motion primitive name (key of motion_prim_cfg.motion_data_filenames) of each gait
+    gait_prims = {
+        "walk": "walkslow_loop",
+        "run": "run_loop",
+        "turn_left": "turn_left_medium_sym",
+        "turn_right": "turn_right_medium_sym",
+    }
+    gait_moving_lin_vel_x_range = (0.3, 1.0)
+
+    # Encode the motion primitive phase in [0, 1) as sin/cos(2 pi phase) (False: sin/cos(phase), legacy)
+    phase_encoding_2pi = False
+    # Append gait transition progress (0 waiting for touchdown, 0 -> 1 blending, 1 steady) to observations
+    use_gait_transition_obs = False
 
     # x-axis linear velocity command limits (m/s)
     scaled_lin_vel_x_command_limits = [0.0, 1.0]
