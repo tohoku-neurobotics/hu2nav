@@ -157,53 +157,43 @@ gym.register(
     },
 )
 
-# One locomotion policy for walk, run, turn left and turn right (gait in the command)
+# Turning in place on uneven terrain with pure RL (no motion reference), teacher and student
 gym.register(
-    id="VAIMP-MultiGait-v0",
+    id="VAIMP-Rotation-v0",
     entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
     disable_env_checker=True,
     kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMultiGaitEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMultiGaitPPORunnerCfg",
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRotationEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPRotationPPORunnerCfg",
     },
 )
 
 gym.register(
-    id="VAIMP-MultiGait-Play-v0",
+    id="VAIMP-Rotation-Play-v0",
     entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
     disable_env_checker=True,
     kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMultiGaitEnvCfg_PLAY",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMultiGaitPPORunnerCfg",
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRotationEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPRotationPPORunnerCfg",
     },
 )
 
 gym.register(
-    id="VAIMP-MultiGait-Distill-v0",
+    id="VAIMP-Rotation-Distill-v0",
     entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
     disable_env_checker=True,
     kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMultiGaitDistillEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1MultiGaitDistillationRunnerRecurrentCfg",
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRotationDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RotationDistillationRunnerRecurrentCfg",
     },
 )
 
 gym.register(
-    id="VAIMP-MultiGait-Distill-Play-v0",
+    id="VAIMP-Rotation-Distill-Play-v0",
     entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
     disable_env_checker=True,
     kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMultiGaitDistillEnvCfg_PLAY",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1MultiGaitDistillationRunnerRecurrentCfg",
-    },
-)
-
-gym.register(
-    id="VAIMP-Nav-MultiGait-Distill-v0",
-    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPNavMultiGaitDistillEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughNavDistillationRunnerRecurrentCfg",
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRotationDistillEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RotationDistillationRunnerRecurrentCfg",
     },
 )

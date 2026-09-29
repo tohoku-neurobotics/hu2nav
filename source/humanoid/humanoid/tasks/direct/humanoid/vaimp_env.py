@@ -112,9 +112,6 @@ class VAIMPEnv(AIMPEnv):
 
         # cheat
         cheat = torch.abs(math_utils.wrap_to_pi(self.heading_targets - self.robot.data.heading_w)) > 0.5
-        if self.cfg.gait_sampling_probs is not None:
-            # heading targets only exist for heading tracking envs
-            cheat &= self.heading_tracking_envs
 
         # airborne
         airborne = torch.all(self.contact_sensor.data.current_air_time[:, self.feet_ids] > 0.0, dim=1)

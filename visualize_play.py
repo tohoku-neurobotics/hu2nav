@@ -21,8 +21,6 @@ from isaaclab.app import AppLauncher
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="This script demonstrates different legged robots.")
-parser.add_argument("--gait", type=str, default="walk", choices=["walk", "run"],
-                    help="Locomotion gait at or above the rotation threshold (below it, turn in place).")
 # append AppLauncher cli args
 AppLauncher.add_app_launcher_args(parser)
 # parse the arguments
@@ -57,8 +55,6 @@ from isaaclab.actuators import ImplicitActuatorCfg
 from source.humanoid.humanoid.robots.unitree import UNITREE_G1_23DOF_CFG
 from source.humanoid.humanoid.tasks.direct.humanoid.terrains import ROUGH_TERRAINS_CFG
 from modules.motion_prim import MotionPrim, MotionPrimCfg
-from humanoid.tasks.direct.humanoid.vaimp_env_cfg import GAIT_MOTION_PRIMS
-from learn.env_wrapper import gait_view_indices
 
 from environment.env_for_visualization import CrowdSim
 
@@ -72,37 +68,6 @@ N_LOCO = 10
 NAV_TIME_STEP = 0.2
 OFFSET_X = 4.0
 HIDDEN_SIZE = 256
-# below this navigation linear velocity command, the locomotion policy turns in place with zero linear
-# velocity, because low-speed rotation while walking is unsafe for hardware (feet self-collision)
-ROTATION_LINEAR_VEL_THRESHOLD = 0.3
-# motion primitives of the multi-gait policy, in the order of VAIMP-Nav-MultiGait-Distill-v0
-MOTION_PRIM_NAMES = ["walkslow_loop", "run_loop", "turn_left_medium_sym", "turn_right_medium_sym"]
-WALK_PRIM_ID = 0
-RUN_PRIM_ID = 1
-TURN_LEFT_PRIM_ID = 2
-TURN_RIGHT_PRIM_ID = 3
-MOVING_PRIM_ID = {"walk": WALK_PRIM_ID, "run": RUN_PRIM_ID}[args_cli.gait]
-# locomotion observation: base angular velocity (3), projected gravity (3), joint positions (23),
-# joint velocities (23), velocity commands (3), then the gait block (motion primitive one-hot + motionless flag)
-GAIT_BLOCK_START = 3 + 3 + 23 + 23 + 3
-
-def select_gait(commands_nav):
-    """(vx, vy, wz) navigation commands -> locomotion commands and motion primitive (gait) ids."""
-    use_turn = commands_nav[:, 0] < ROTATION_LINEAR_VEL_THRESHOLD
-    commands_loco = commands_nav.clone()
-    commands_loco[use_turn, 0] = 0.0
-    turn_prim_ids = torch.where(commands_loco[:, 2] < 0.0, TURN_RIGHT_PRIM_ID, TURN_LEFT_PRIM_ID)
-    prim_ids = torch.where(use_turn, turn_prim_ids, MOVING_PRIM_ID)
-    return commands_loco, prim_ids
-
-def set_commands(commands, velocity_commands, prim_ids, num_motion_prims):
-    """Same as AIMPEnv.set_commands: velocity commands, one-hot gait and motionless flag."""
-    commands[:, :3] = velocity_commands
-    commands[:, 3:-1] = torch.nn.functional.one_hot(prim_ids.long(), num_classes=num_motion_prims).float()
-    motionless = torch.logical_and(torch.norm(commands[:, :2], dim=1) < 1e-6, torch.abs(commands[:, 2]) < 1e-1)
-    commands[motionless, -num_motion_prims - 1:] = 0.0
-    commands[:, -1] = torch.where(motionless, 1.0, 0.0)
-    commands[motionless, 2] = 0.0
 
 
 def design_scene(obs_dict_nav, human_num, static_obstacle_num):
@@ -583,9 +548,6 @@ def set_obstacles(scene_entities, obs_dict_nav, human_num, static_obstacle_num, 
 
 def get_robot_observation_pose(robot: Articulation, commands: torch.Tensor, actions: torch.Tensor, motion_prim: MotionPrim, 
                                actuated_joint_ids: list[int]):
-    # switch gaits as in AIMPEnv._get_observations (blending, foot-aware phase matching, waiting for touchdown)
-    motion_prim.update_state_from_commands(torch.argmax(commands[:, 3:-1], dim=1), commands[:, -1] != 0.0)
-
     sensory_obs = {
         "base_ang_vel": robot.data.root_ang_vel_b.clone(),
         "base_projected_gravity": robot.data.projected_gravity_b.clone(),
@@ -599,13 +561,11 @@ def get_robot_observation_pose(robot: Articulation, commands: torch.Tensor, acti
 
     # motion primitive deviations (num_joints), sine and cosine of phase (2), frequency (1)
     motion_prim_deviations = robot.data.joint_pos[:, actuated_joint_ids] - motion_prim.get_current_motion_prims()
-    phase_angle = 2.0 * math.pi * motion_prim.motion_prim_phase
-    motion_prim_phases = torch.stack([torch.sin(phase_angle), torch.cos(phase_angle)], dim=-1)
+    motion_prim_phases = torch.stack([torch.sin(motion_prim.motion_prim_phase), torch.cos(motion_prim.motion_prim_phase)], dim=-1)
     motion_prim_freqs = motion_prim.motion_prim_frequency.clone().unsqueeze(-1)
     motion_prim_freqs = 2.0 * (motion_prim_freqs - motion_prim.cfg.frequency_idx_range[0]) / \
         (motion_prim.cfg.frequency_idx_range[1] - motion_prim.cfg.frequency_idx_range[0]) - 1.0
-    transition_progress = motion_prim.transition_progress().unsqueeze(-1)
-    obs = torch.cat([obs, motion_prim_deviations, motion_prim_phases, motion_prim_freqs, transition_progress], dim=-1)
+    obs = torch.cat([obs, motion_prim_deviations, motion_prim_phases, motion_prim_freqs], dim=-1)
     
     xy_w = robot.data.root_pos_w[:, :2]  # (num_envs, 2)
     w, x, y, z = robot.data.root_quat_w.unbind(-1)
@@ -636,12 +596,12 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
     base_id, _ = contact_sensor.find_bodies("torso_link")
     
     motion_prim.reset(env_ids)
-    #  x and y-axis linear velocity, yaw angular velocity commands, one-hot motion primitive choice, motionless flag
+    #  x and y-axis linear velocity, yaw angular velocity commands, one-hot motion primitive choice
     commands_loco = torch.zeros(1, 3 + motion_prim.num_motion_prims + 1, device=device)
-    # zero commands at reset: turn-in-place gait, standing still
-    set_commands(commands_loco, torch.zeros(1, 3, device=device),
-                 torch.full((1,), TURN_LEFT_PRIM_ID, dtype=torch.long, device=device), motion_prim.num_motion_prims)
+    motion_prim_choice = torch.randint(0, motion_prim.num_motion_prims, (len(env_ids), ), device=device)
+    commands_loco[env_ids, 3:-1] = torch.nn.functional.one_hot(motion_prim_choice, num_classes=motion_prim.num_motion_prims).float()
     actions_loco = torch.zeros(1, 23 + 1, device=device)  # one is gait frequency
+    motion_prim.update_state_from_commands(torch.argmax(commands_loco[:, 3:-1], dim=1), commands_loco[:, -1] != 0.0)
     obs_loco, robot_global_pose_isaac = get_robot_observation_pose(robot, commands_loco, actions_loco, motion_prim, actuated_joint_ids)
 
     init_humanoid_pose_w = compute_init_humanoid_pose_w(robot_global_pose_isaac)
@@ -653,9 +613,7 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
     humanoid_hidden_states = torch.zeros(1, 1, HIDDEN_SIZE, device=device)
     humanoid_cell_states = torch.zeros(1, 1, HIDDEN_SIZE, device=device)
     hidden = (humanoid_hidden_states, humanoid_cell_states)
-    # the navigation policy sees the locomotion observation without the gait block
-    humanoid_obs_indices = gait_view_indices(obs_loco.shape[-1], GAIT_BLOCK_START, motion_prim.num_motion_prims, None).to(device)
-    humanoid = torch.cat((obs_loco[:, humanoid_obs_indices], humanoid_hidden_states.detach().clone().squeeze(0)), dim=-1)
+    humanoid = torch.cat((obs_loco, humanoid_hidden_states.detach().clone().squeeze(0)), dim=-1)
 
     lidar = obs_dict_nav['lidar']
     goal_action = obs_dict_nav['goal_action']
@@ -670,11 +628,9 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
         actions_mean = actor(state)
         scaled_action = scale_action(actions_mean)
         zeros = torch.zeros(scaled_action.shape[0], 1, device=device)
-        commands_nav = torch.cat((scaled_action[:, :1], zeros, scaled_action[:, 1:]), dim=1)
-        # low linear velocity: turn in place with zero linear velocity, otherwise walk or run
-        commands_for_loco, prim_ids = select_gait(commands_nav)
-        set_commands(commands_loco, commands_for_loco, prim_ids, motion_prim.num_motion_prims)
-        obs_loco, robot_global_pose_isaac = get_robot_observation_pose(robot, commands_loco, actions_loco, motion_prim, actuated_joint_ids)
+        commands_for_loco = torch.cat((scaled_action[:, :1], zeros, scaled_action[:, 1:]), dim=1)
+        commands_loco[:, :3] = commands_for_loco
+        obs_loco[:, 52:55] = commands_for_loco
         died = torch.zeros(1, dtype=torch.bool, device=device)
         for j in range(N_LOCO):
             actions_loco, hidden = loco(obs_loco, hidden)
@@ -720,7 +676,7 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
 
         lidar = obs_dict_nav['lidar']
         goal_action = obs_dict_nav['goal_action']
-        humanoid = torch.cat((obs_loco[:, humanoid_obs_indices], humanoid_hidden_states.detach().clone().squeeze(0)), dim=-1)
+        humanoid = torch.cat((obs_loco, humanoid_hidden_states.detach().clone().squeeze(0)), dim=-1)
         lidar = torch.from_numpy(lidar).to(device).float().unsqueeze(0)
         goal_action = torch.from_numpy(goal_action).to(device).float().unsqueeze(0)
         if terminated_nav or truncated_nav:
@@ -740,13 +696,8 @@ def main():
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(GLOBAL_SEED)
 
-    # walk-only policies used before the multi-gait policy
-    # path_nav = './logs/nav/asymmetric_rl/2026-06-15_18-48-30/exported'
-    # path_loco = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/exported'
-    # TODO: navigation policy trained by train_lidar.py with the multi-gait policy, exported by play_lidar.py
-    path_nav = ''
-    # TODO: multi-gait student (VAIMP-MultiGait-Distill-v0) exported by scripts_loco/rsl_rl/play.py
-    path_loco = ''
+    path_nav = './logs/nav/asymmetric_rl/2026-06-15_18-48-30/exported'
+    path_loco = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/exported'
     filename_encoder_humanoid = 'encoder_humanoid.pt'
     filename_encoder_lidar = 'encoder_lidar.pt'
     filename_actor = 'actor.pt'
@@ -811,12 +762,14 @@ def main():
     ]
     actuated_joint_ids, _ = robot.find_joints(actuated_joint_names)
 
-    # same motion primitives and gait transitions as VAIMP-Nav-MultiGait-Distill-v0
     motion_prim_cfg: MotionPrimCfg = MotionPrimCfg()
-    motion_prim_cfg.motion_data_filenames = {name: GAIT_MOTION_PRIMS[name][0] for name in MOTION_PRIM_NAMES}
-    motion_prim_cfg.motion_data_vel = {name: GAIT_MOTION_PRIMS[name][1] for name in MOTION_PRIM_NAMES}
-    motion_prim_cfg.foot_aware_transitions = True
-    motion_prim_cfg.defer_transitions_to_touchdown = True
+    motion_prim_cfg.motion_data_filenames = {
+        "walkslow_loop": "resampled_walkslow_loop_reduce.npz",
+    }
+
+    motion_prim_cfg.motion_data_vel = {
+        "walkslow_loop": 1.0,
+    }
     motion_prim = MotionPrim(
             motionless_pose=robot.data.default_joint_pos[0, actuated_joint_ids],
             device=device,

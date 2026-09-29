@@ -23,9 +23,7 @@ parser.add_argument("--video_length", type=int, default=200, help="Length of the
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=128, help="Number of environments to simulate.")
 # VAIMP-Nav-Distill-v0
-parser.add_argument("--task", type=str, default="VAIMP-Nav-MultiGait-Distill-v0", help="Name of task, w/o Distill.")
-parser.add_argument("--gait", type=str, default="walk", choices=["walk", "run"],
-                    help="Locomotion gait at or above the rotation threshold (below it, turn in place).")
+parser.add_argument("--task", type=str, default="VAIMP-Nav-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=True, help="Load pre-trained navigation policy as warm-start.")
@@ -82,7 +80,7 @@ import time
 from rsl_rl.utils import check_nan
 
 from learn.runners import OnPolicyRunnerLoco, DistillationRunnerLoco
-from learn.env_wrapper import LocoEnvWrapper, gait_view_indices
+from learn.env_wrapper import LocoEnvWrapper
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -114,30 +112,6 @@ N_LOCO = 10
 NAV_TIME_STEP = 0.2
 OFFSET_X = 4.0
 HIDDEN_SIZE = 256
-# below this navigation linear velocity command, the locomotion policy turns in place with zero linear
-# velocity, because low-speed rotation while walking is unsafe for hardware (feet self-collision)
-ROTATION_LINEAR_VEL_THRESHOLD = 0.3
-# motion primitive ids in VAIMP-Nav-MultiGait-Distill-v0
-WALK_PRIM_ID = 0
-RUN_PRIM_ID = 1
-TURN_LEFT_PRIM_ID = 2
-TURN_RIGHT_PRIM_ID = 3
-MOVING_PRIM_ID = {"walk": WALK_PRIM_ID, "run": RUN_PRIM_ID}[args_cli.gait]
-
-def select_gait(commands_nav):
-    """(vx, vy, wz) navigation commands -> locomotion commands and motion primitive (gait) ids."""
-    use_turn = commands_nav[:, 0] < ROTATION_LINEAR_VEL_THRESHOLD
-    commands_loco = commands_nav.clone()
-    commands_loco[use_turn, 0] = 0.0
-    turn_prim_ids = torch.where(commands_loco[:, 2] < 0.0, TURN_RIGHT_PRIM_ID, TURN_LEFT_PRIM_ID)
-    prim_ids = torch.where(use_turn, turn_prim_ids, MOVING_PRIM_ID)
-    return commands_loco, prim_ids
-
-def get_student_hidden_state(runner):
-    hidden_states = runner.alg.student.get_hidden_state()
-    if hidden_states is None:
-        return torch.zeros(args_cli.num_envs, HIDDEN_SIZE, device=args_cli.device)
-    return hidden_states[0].squeeze(0)
 
 def quadruped_w_2_init(robot_global_pose_isaac, init_quadruped_pose_w):
     dx = robot_global_pose_isaac[:, 0] - init_quadruped_pose_w[:, 0]
@@ -206,38 +180,29 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     env_loco = LocoEnvWrapper(env_loco, clip_actions=agent_cfg.clip_actions)
     runner_loco = DistillationRunnerLoco(env_loco, agent_cfg.to_dict(), device=agent_cfg.device)
-
+    # load pre-trained teacher and student policy without terrain observation, 
+    # then re-train student policy together with navigation policy
+    teacher_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_distill")
+   
     # *************** keep this checkpoint and do not remove ***********************
-    # walk-only teacher-student policies used before the multi-gait policy, in logs/rsl_rl/vaimp_distill
     # teacher_student_load_run = '2026-05-02_10-50-02'
     # teacher_student_load_checkpoint = 'model_11600.pt'  # walk original
     # teacher_student_load_run = '2026-08-29_08-15-37_run_no_mask_1_0'
     # teacher_student_load_checkpoint = 'model_14980.pt'
     # teacher_student_load_run = '2026-09-03_07-09-58'
     # teacher_student_load_checkpoint = 'model_14960.pt'
-    # teacher_student_load_run = '2026-09-18_21-40-56_global_mask_v1'  # global mask walk v1,
-    # teacher_student_load_checkpoint = 'model_14920.pt'
+    teacher_student_load_run = '2026-09-18_21-40-56_global_mask_v1'  # global mask walk v1, 
+    teacher_student_load_checkpoint = 'model_14920.pt'  
     # *************** keep this checkpoint and do not remove ***********************
-
-    # pre-trained multi-gait (walk, run, turn left, turn right) teacher and student policy without terrain observation
-    teacher_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_multigait_distill")
-    # TODO: set after training VAIMP-MultiGait-v0 and VAIMP-MultiGait-Distill-v0
-    teacher_student_load_run = ''
-    teacher_student_load_checkpoint = ''
     teacher_student_checkpoint = os.path.join(teacher_student_policy_root_path, teacher_student_load_run, teacher_student_load_checkpoint)
-    if not os.path.isfile(teacher_student_checkpoint):
-        raise FileNotFoundError(f"Multi-gait teacher-student checkpoint not found: '{teacher_student_checkpoint}'")
-    print(f"[INFO] Loading pre-trained multi-gait teacher-student model checkpoint from: {teacher_student_checkpoint}")
+    print(f"[INFO] Loading pre-trained teacher-student model checkpoint from: {teacher_student_checkpoint}")
     runner_loco.load(teacher_student_checkpoint)
-    policy_loco = runner_loco.get_inference_policy(device=args_cli.device)
-    print(f"[INFO] Gait at or above {ROTATION_LINEAR_VEL_THRESHOLD} m/s: {args_cli.gait}, below: turn in place")
 
-    # the navigation policy sees the locomotion observation without the gait block
-    # (motion primitive one-hot + motionless flag), so it does not depend on the gait
-    num_motion_prims = env_loco.unwrapped.motion_prim.num_motion_prims
-    policy_gait_start = 3 + 3 + env_cfg.num_joints + env_cfg.num_joints + 3  # after the 3 velocity commands
-    humanoid_obs_indices = gait_view_indices(env_cfg.observation_space, policy_gait_start, num_motion_prims, None).to(args_cli.device)
-    humanoid_shape = (len(humanoid_obs_indices),)
+    humanoid_shape = (env_cfg.observation_space,)
+    policy_loco = runner_loco.get_inference_policy(device=args_cli.device)
+    humanoid_obs = torch.zeros(args_cli.num_envs, np.prod(humanoid_shape), device=args_cli.device)
+    # this is for distillation algorithm
+    humanoid_hidden_states = torch.zeros(args_cli.num_envs, HIDDEN_SIZE, device=args_cli.device) 
     # write git state to logs
     runner_loco.add_git_repo_to_log(__file__)
     # *********************** locomotion ***********************
@@ -265,17 +230,17 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
 
     # *********************** co-train locomotion and navigation ***********************
-    obs_dict_loco, extras_loco = env_loco.reset()
+    obs_dict_loco, extras_loco = runner_loco.env.reset()
     robot_global_pose_isaac = extras_loco['robot_pose'].clone()
     init_quadruped_pose_w = compute_init_quadruped_pose_w(robot_global_pose_isaac)
     global_quadruped_pose_nav = quadruped_w_2_init(robot_global_pose_isaac, init_quadruped_pose_w)
   
-    # zero commands at reset: turn-in-place gait, standing still
-    prim_ids = torch.full((args_cli.num_envs,), TURN_LEFT_PRIM_ID, dtype=torch.long, device=args_cli.device)
-    env_loco.unwrapped.set_commands(torch.zeros(args_cli.num_envs, 3, device=args_cli.device), prim_ids)
-    obs_dict_loco = env_loco.get_observations().to(args_cli.device)
-    humanoid_hidden_states = get_student_hidden_state(runner_loco)
-    humanoid_obs = obs_dict_loco['policy'][:, humanoid_obs_indices]
+    humanoid_hidden_states = runner_loco.alg.student.get_hidden_state()
+    if humanoid_hidden_states is None:
+        humanoid_hidden_states = torch.zeros(args_cli.num_envs, HIDDEN_SIZE, device=args_cli.device)
+    else:
+        humanoid_hidden_states = humanoid_hidden_states[0].squeeze(0)
+    humanoid_obs = obs_dict_loco['policy'] 
 
     obs_dict_nav, _ = runner_nav.env.reset()
 
@@ -318,12 +283,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                 actions_nav_tensor = torch.from_numpy(actions_nav).to(args_cli.device)
                 zeros = torch.zeros(actions_nav_tensor.shape[0], 1, device=args_cli.device)
                 # insert a zero column into actions_nav_tensor because the y-direction velocity command is always zero
-                commands_nav = torch.cat((actions_nav_tensor[:, :1], zeros, actions_nav_tensor[:, 1:]), dim=1)
-                # low linear velocity: turn in place with zero linear velocity, otherwise walk or run
-                commands_for_loco, prim_ids = select_gait(commands_nav)
-                # set velocity commands and gaits in the env and refresh the observations
-                env_loco.unwrapped.set_commands(commands_for_loco, prim_ids)
-                obs_dict_loco = env_loco.get_observations().to(args_cli.device)
+                commands_for_loco = torch.cat((actions_nav_tensor[:, :1], zeros, actions_nav_tensor[:, 1:]), dim=1)
+                # manually reset velocity commands for locomotion policy
+                obs_dict_loco['policy'][:, 52:55] = commands_for_loco
+                obs_dict_loco['critic'][:, 55:58] = commands_for_loco
                 # **************************** Rollout loco ****************************
                 terminateds_humanoid = torch.zeros(args_cli.num_envs, dtype=torch.bool, device=args_cli.device)
                 truncateds_humanoid = torch.zeros(args_cli.num_envs, dtype=torch.bool, device=args_cli.device)
@@ -333,7 +296,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
                     # Step the environment
                     obs_dict_loco, rewards_loco, terminateds_loco, truncateds_loco, extras_loco = \
-                        env_loco.step(actions_loco.to(args_cli.device))
+                        runner_loco.env.step(actions_loco.to(args_cli.device))
                     # Check for NaN values from the environment
                     if runner_loco.cfg.get("check_for_nan", True):
                         check_nan(obs_dict_loco, rewards_loco, terminateds_loco | truncateds_loco)
@@ -350,16 +313,19 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                     truncateds_humanoid = truncateds_humanoid | truncateds_loco
                     dones_humanoid = terminateds_humanoid | truncateds_humanoid
                     indices_dones_humanoid = torch.where(dones_humanoid)[0].tolist()
-                    # if any dones during N_LOCO steps, zero their commands until the next navigation step
-                    dones_loco = terminateds_loco | truncateds_loco
-                    if torch.any(dones_loco):
-                        policy_loco.reset(dones_loco)
-                        commands_for_loco[dones_humanoid, :] = 0.0
-                        env_loco.unwrapped.set_commands(commands_for_loco, prim_ids)
-                        obs_dict_loco = env_loco.get_observations().to(args_cli.device)
-
-                    humanoid_hidden_states = get_student_hidden_state(runner_loco)
-                    humanoid_obs = obs_dict_loco['policy'][:, humanoid_obs_indices]
+                    # if any dones during N_LOCO steps
+                    if len(indices_dones_humanoid) > 0:
+                        zeros_command = torch.zeros(len(indices_dones_humanoid), 3, device=args_cli.device, dtype=torch.float32)
+                        commands_for_loco[indices_dones_humanoid, :] = zeros_command
+                    obs_dict_loco['policy'][:, 52:55] = commands_for_loco
+                    obs_dict_loco['critic'][:, 55:58] = commands_for_loco
+                    
+                    humanoid_hidden_states = runner_loco.alg.student.get_hidden_state()
+                    if humanoid_hidden_states is None:
+                        humanoid_hidden_states = torch.zeros(args_cli.num_envs, HIDDEN_SIZE, device=args_cli.device)
+                    else:
+                        humanoid_hidden_states = humanoid_hidden_states[0].squeeze(0)
+                    humanoid_obs = obs_dict_loco['policy']
                 robot_global_pose_isaac = extras_loco['robot_pose'].clone()
                 if len(indices_dones_humanoid) > 0:
                     init_quadruped_pose_w[indices_dones_humanoid, :] = compute_init_quadruped_pose_w(robot_global_pose_isaac[indices_dones_humanoid, :])

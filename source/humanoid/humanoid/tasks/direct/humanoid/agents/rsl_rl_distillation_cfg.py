@@ -63,5 +63,5 @@ class G1RoughNavDistillationRunnerRecurrentCfg(G1RoughDistillationRunnerRecurren
 
 
 @configclass
-class G1MultiGaitDistillationRunnerRecurrentCfg(G1RoughDistillationRunnerRecurrentCfg):
-    experiment_name = "vaimp_multigait_distill"
+class G1RotationDistillationRunnerRecurrentCfg(G1RoughDistillationRunnerRecurrentCfg):
+    experiment_name = "vaimp_rotation_distill"

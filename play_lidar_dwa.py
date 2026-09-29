@@ -24,9 +24,7 @@ parser.add_argument("--video_length", type=int, default=200, help="Length of the
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=500, help="Number of environments to simulate.")
 # VAIMP-Nav-Distill-v0
-parser.add_argument("--task", type=str, default="VAIMP-Nav-MultiGait-Distill-v0", help="Name of task, w/o Distill.")
-parser.add_argument("--gait", type=str, default="walk", choices=["walk", "run"],
-                    help="Locomotion gait at or above the rotation threshold (below it, turn in place).")
+parser.add_argument("--task", type=str, default="VAIMP-Nav-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=True, help="Load pre-trained navigation policy as warm-start.")
@@ -115,24 +113,6 @@ N_LOCO = 10
 NAV_TIME_STEP = 0.2
 OFFSET_X = 4.0
 HIDDEN_SIZE = 256
-# below this navigation linear velocity command, the locomotion policy turns in place with zero linear
-# velocity, because low-speed rotation while walking is unsafe for hardware (feet self-collision)
-ROTATION_LINEAR_VEL_THRESHOLD = 0.3
-# motion primitive ids in VAIMP-Nav-MultiGait-Distill-v0
-WALK_PRIM_ID = 0
-RUN_PRIM_ID = 1
-TURN_LEFT_PRIM_ID = 2
-TURN_RIGHT_PRIM_ID = 3
-MOVING_PRIM_ID = {"walk": WALK_PRIM_ID, "run": RUN_PRIM_ID}[args_cli.gait]
-
-def select_gait(commands_nav):
-    """(vx, vy, wz) navigation commands -> locomotion commands and motion primitive (gait) ids."""
-    use_turn = commands_nav[:, 0] < ROTATION_LINEAR_VEL_THRESHOLD
-    commands_loco = commands_nav.clone()
-    commands_loco[use_turn, 0] = 0.0
-    turn_prim_ids = torch.where(commands_loco[:, 2] < 0.0, TURN_RIGHT_PRIM_ID, TURN_LEFT_PRIM_ID)
-    prim_ids = torch.where(use_turn, turn_prim_ids, MOVING_PRIM_ID)
-    return commands_loco, prim_ids
 
 def humanoid_w_2_init(robot_global_pose_isaac, init_humanoid_pose_w):
     dx = robot_global_pose_isaac[:, 0] - init_humanoid_pose_w[:, 0]
@@ -204,24 +184,19 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # create runner from rsl-rl
     runner_loco = DistillationRunnerLoco(env_loco, agent_cfg.to_dict(), device=agent_cfg.device)
-    # walk-only teacher-student policies used before the multi-gait policy
+    # load pre-trained teacher and student policy without terrain observation, 
     # loco_path = "./logs/rsl_rl/vaimp_distill/2026-09-03_07-09-58_run_mask_1_0/model_14960.pt"   # run mask 1.0
-    # loco_path = "./logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt"   # walk 1.0, original
+    loco_path = "./logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt"   # walk 1.0, original
+
+    print(f"[INFO] Loading pre-trained teacher-student locomotion policy: {loco_path}")
 
     # *************** keep this checkpoint and do not remove ***********************
     # loco_path = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt'
     # *************** keep this checkpoint and do not remove ***********************
 
-    # pre-trained multi-gait (walk, run, turn left, turn right) teacher and student policy without terrain observation
-    # TODO: set after training VAIMP-MultiGait-v0 and VAIMP-MultiGait-Distill-v0
-    loco_path = "./logs/rsl_rl/vaimp_multigait_distill/"
-    if not os.path.isfile(loco_path):
-        raise FileNotFoundError(f"Multi-gait teacher-student checkpoint not found: '{loco_path}'")
-    print(f"[INFO] Loading pre-trained multi-gait teacher-student locomotion policy: {loco_path}")
     runner_loco.load(loco_path)
     # obtain the trained policy for inference
     policy_loco = runner_loco.get_inference_policy(device=args_cli.device)
-    print(f"[INFO] Gait at or above {ROTATION_LINEAR_VEL_THRESHOLD} m/s: {args_cli.gait}, below: turn in place")
 
     # write git state to logs
     runner_loco.add_git_repo_to_log(__file__)
@@ -244,10 +219,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # *********************** co-train locomotion and navigation ***********************
     obs_dict_loco, extras_loco = runner_loco.env.reset()
-    # zero commands at reset: turn-in-place gait, standing still
-    prim_ids = torch.full((args_cli.num_envs,), TURN_LEFT_PRIM_ID, dtype=torch.long, device=args_cli.device)
-    env_loco.unwrapped.set_commands(torch.zeros(args_cli.num_envs, 3, device=args_cli.device), prim_ids)
-    obs_dict_loco = env_loco.get_observations().to(args_cli.device)
     robot_global_pose_isaac = extras_loco['robot_pose'].clone()
     robot_global_pose_full_isaac = extras_loco['robot_pose_full'].clone()
     
@@ -271,12 +242,12 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             actions_nav = runner_nav.cal_dwa_action(obs_dict_nav['robot'], obs_dict_nav['obstacles'])
             actions_nav_tensor = torch.from_numpy(actions_nav).to(args_cli.device)
             zeros = torch.zeros(actions_nav_tensor.shape[0], 1, device=args_cli.device)
-            commands_nav = torch.cat((actions_nav_tensor[:, :1], zeros, actions_nav_tensor[:, 1:]), dim=1)
-            # low linear velocity: turn in place with zero linear velocity, otherwise walk or run
-            commands_for_loco, prim_ids = select_gait(commands_nav)
-            # set velocity commands and gaits in the env and refresh the observations
-            env_loco.unwrapped.set_commands(commands_for_loco, prim_ids)
-            obs_dict_loco = env_loco.get_observations().to(args_cli.device)
+            commands_for_loco = torch.cat((actions_nav_tensor[:, :1], zeros, actions_nav_tensor[:, 1:]), dim=1)
+            if agent_cfg.algorithm.class_name == "Distillation":
+                obs_dict_loco['policy'][:, 52:55] = commands_for_loco
+            else:
+                obs_dict_loco['policy'][:, 55:58] = commands_for_loco
+            obs_dict_loco['critic'][:, 55:58] = commands_for_loco
 
             # **************************** Rollout loco ****************************
             # accumulate low-level locomotion reward, and add it with high-level navigation reward
@@ -292,13 +263,15 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                 
                 dones_humanoid = terminateds_humanoid | truncateds_humanoid
                 indices_dones_humanoid = torch.where(dones_humanoid)[0].tolist()
-                # if any dones during N_LOCO steps, zero their commands until the next navigation step
-                dones_loco = (terminateds_loco | truncateds_loco).to(args_cli.device)
-                if torch.any(dones_loco):
-                    policy_loco.reset(dones_loco)
-                    commands_for_loco[dones_humanoid, :] = 0.0
-                    env_loco.unwrapped.set_commands(commands_for_loco, prim_ids)
-                    obs_dict_loco = env_loco.get_observations().to(args_cli.device)
+                # if any dones during N_LOCO steps
+                if len(indices_dones_humanoid) > 0:
+                    zeros_command = torch.zeros(len(indices_dones_humanoid), 3, device=args_cli.device, dtype=torch.float32)
+                    commands_for_loco[indices_dones_humanoid, :] = zeros_command
+                if agent_cfg.algorithm.class_name == "Distillation":
+                    obs_dict_loco['policy'][:, 52:55] = commands_for_loco
+                else:
+                    obs_dict_loco['policy'][:, 55:58] = commands_for_loco
+                obs_dict_loco['critic'][:, 55:58] = commands_for_loco
 
                 robot_global_pose_full_isaac = extras_loco['robot_pose_full'].clone()
                 pose_log[i + 1] = obs_dict_nav['robot']

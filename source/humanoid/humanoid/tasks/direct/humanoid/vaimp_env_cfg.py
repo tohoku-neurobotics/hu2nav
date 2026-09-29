@@ -462,103 +462,74 @@ class VAIMPDistillEnvCfg_PLAY(VAIMPDistillEnvCfg):
 
 
 
-# Motion primitive files and nominal velocity factors of the gaits
-GAIT_MOTION_PRIMS = {
-    "walkslow_loop": ("resampled_walkslow_loop_reduce.npz", 1.0),
-    # one gait cycle of modified_run-hug.npz, see scripts_loco/trim_reference_cycle.py
-    "run_loop": ("modified_run-hug_cycle.npz", 1.0),
-    # Symmetric in-place turning pair from humanoid_loconavi (kimodo_turning_v3), nominal 0.6 rad/s
-    "turn_left_medium_sym": ("kimodo_turning_v3/resampled_kimodo_turn_left_medium_sym.npz", 0.0),
-    "turn_right_medium_sym": ("kimodo_turning_v3/resampled_kimodo_turn_right_medium_sym.npz", 0.0),
-}
+def configure_rotation(cfg):
+    """Turning in place on uneven terrain learned with pure RL (no motion reference).
 
-
-def set_motion_prims(cfg, prim_names):
-    """Load the given motion primitives, correcting the observation/state spaces computed in the
-    parent __post_init__ for the size of the one-hot motion primitive choice."""
-    num_prims_before = len(cfg.motion_prim_cfg.motion_data_filenames)
-    cfg.motion_prim_cfg.motion_data_filenames = {name: GAIT_MOTION_PRIMS[name][0] for name in prim_names}
-    cfg.motion_prim_cfg.motion_data_vel = {name: GAIT_MOTION_PRIMS[name][1] for name in prim_names}
-    num_prims_delta = len(prim_names) - num_prims_before
-    cfg.observation_space += num_prims_delta
-    cfg.state_space += num_prims_delta
-
-
-def configure_gaits(cfg, gait_sampling_probs):
-    """Gait-conditioned locomotion: sample walk / run / turn-in-place per command resampling.
-
-    Walk and run track (vx in gait_moving_lin_vel_x_range, wz); turn has vx = 0 and uses the
-    turn left/right reference by the sign of wz, |wz| < 0.1 is standing.
+    Commands are yaw rates only (|wz| < 0.1 is standing). Stepping is shaped by feet air time on yaw
+    commands, feet self-collision by a minimum feet distance, the feet alignment terms and the stance
+    foot yaw slip. The terrain curriculum follows yaw tracking and survival instead of walked distance.
     """
-    prim_names = [cfg.gait_prims[g] for g in ("walk", "run") if g in gait_sampling_probs]
-    if "turn" in gait_sampling_probs:
-        prim_names += [cfg.gait_prims["turn_left"], cfg.gait_prims["turn_right"]]
-    set_motion_prims(cfg, prim_names)
-    cfg.gait_sampling_probs = gait_sampling_probs
+    # yaw rate commands only, without heading tracking
+    cfg.commands.lin_vel_x_ranges = (0.0, 0.0)
+    cfg.commands.lin_vel_y_ranges = (0.0, 0.0)
+    cfg.commands.ang_vel_z_ranges = (-1.0, 1.0)
+    cfg.commands.sample_heading_tracking_envs = False
+    cfg.commands.heading_tracking_envs_prob = 0.0
+    cfg.commands.standing_still_envs_prob = 0.1
 
-    if "turn" in gait_sampling_probs:
-        # Follow the turn reference's alternating swing feet and do not pivot on a planted foot
-        cfg.gait_contact_match_reward_scale = 3.0
-        cfg.foot_yaw_slip_reward_scale = -1.0
+    # no reference to imitate: the frequency action is unused, keep it at zero
+    cfg.imitation_reward_scale = 0.0
+    # heading targets are unused without heading tracking
+    cfg.cheat_reward_scale = 0.0
 
+    # step while turning, with shorter swings than walking
+    cfg.feet_air_time_when_turning = True
+    cfg.feet_air_time_threshold = 0.3
+    # do not pivot on a planted foot and keep the feet apart
+    cfg.foot_yaw_slip_reward_scale = -1.0
+    cfg.feet_min_distance = 0.2
+    cfg.feet_min_distance_reward_scale = -50.0
 
-def configure_gait_transitions(cfg):
-    """Smooth gait switching: foot-aware phase matching, switching at touchdown, periodic phase
-    encoding and a transition progress observation. Must match between training and deployment."""
-    cfg.motion_prim_cfg.foot_aware_transitions = True
-    cfg.motion_prim_cfg.defer_transitions_to_touchdown = True
-    cfg.phase_encoding_2pi = True
-    if not cfg.use_gait_transition_obs:
-        cfg.use_gait_transition_obs = True
-        cfg.observation_space += 1
-        cfg.state_space += 1
-
-
-def configure_multi_gait(cfg):
-    """One policy for walk, run, turn left and turn right; the gait is part of the command."""
-    configure_gaits(cfg, {"walk": 0.35, "run": 0.35, "turn": 0.3})
-    cfg.gait_moving_lin_vel_x_range = (0.3, 1.0)  # below 0.3 m/s the turn-in-place gait is used
-    configure_gait_transitions(cfg)
+    cfg.curriculum_by_yaw_tracking = True
 
 
 @configclass
-class VAIMPMultiGaitEnvCfg(VAIMPEnvCfg):
+class VAIMPRotationEnvCfg(VAIMPEnvCfg):
+    use_motion_reference = False
+    use_motion_prims_in_obs = False
+
     def __post_init__(self):
         super().__post_init__()
-        configure_multi_gait(self)
+        configure_rotation(self)
 
 
 @configclass
-class VAIMPMultiGaitDistillEnvCfg(VAIMPDistillEnvCfg):
+class VAIMPRotationDistillEnvCfg(VAIMPDistillEnvCfg):
+    use_motion_reference = False
+    use_motion_prims_in_obs = False
+
     def __post_init__(self):
         super().__post_init__()
-        configure_multi_gait(self)
+        configure_rotation(self)
 
 
 @configclass
-class VAIMPMultiGaitEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
+class VAIMPRotationEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
+    use_motion_reference = False
+    use_motion_prims_in_obs = False
+
     def __post_init__(self):
         super().__post_init__()
-        configure_multi_gait(self)
+        configure_rotation(self)
         self.commands.ang_vel_z_ranges = (-0.7, 0.7)
 
 
 @configclass
-class VAIMPMultiGaitDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
+class VAIMPRotationDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
+    use_motion_reference = False
+    use_motion_prims_in_obs = False
+
     def __post_init__(self):
         super().__post_init__()
-        configure_multi_gait(self)
+        configure_rotation(self)
         self.commands.ang_vel_z_ranges = (-0.7, 0.7)
-
-
-@configclass
-class VAIMPNavMultiGaitDistillEnvCfg(VAIMPNavDistillEnvCfg):
-    """Navigation env for the frozen multi-gait student (walk, run, turn left, turn right).
-
-    Commands and gaits come from the navigation loop through AIMPEnv.set_commands.
-    """
-
-    def __post_init__(self):
-        super().__post_init__()
-        set_motion_prims(self, ["walkslow_loop", "run_loop", "turn_left_medium_sym", "turn_right_medium_sym"])
-        configure_gait_transitions(self)

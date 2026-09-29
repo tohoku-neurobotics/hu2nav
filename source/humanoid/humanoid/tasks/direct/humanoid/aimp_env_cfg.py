@@ -142,31 +142,20 @@ class AIMPEnvCfg(G1FlatEnvCfg):
     # For sim-to-real
     feet_alignment_reward_scale = 0.0
 
-    # Reference foot-schedule shaping (0 disables). gait_contact_match rewards the fraction of feet
-    # whose contact state matches the reference's FK swing/stance schedule while turning;
-    # foot_yaw_slip penalizes |yaw rate| of feet in contact (pivoting on a planted foot).
-    gait_contact_match_reward_scale = 0.0
+    # Stance foot yaw slip: penalizes |yaw rate| of feet in contact (pivoting on a planted foot), 0 disables
     foot_yaw_slip_reward_scale = 0.0
-    gait_schedule_lift_threshold = 0.015  # m above the lower foot's sole
-    gait_schedule_turning_threshold = 0.1  # rad/s yaw command that activates matching
 
-    # Gait-conditioned command sampling (None: pick motion primitives uniformly at random).
-    # Probabilities over "walk", "run" and "turn". Walk/run sample vx from gait_moving_lin_vel_x_range;
-    # turn has vx = 0 and uses the turn_left/turn_right primitive by the sign of wz (|wz| < 0.1: standing).
-    gait_sampling_probs: dict | None = None
-    # motion primitive name (key of motion_prim_cfg.motion_data_filenames) of each gait
-    gait_prims = {
-        "walk": "walkslow_loop",
-        "run": "run_loop",
-        "turn_left": "turn_left_medium_sym",
-        "turn_right": "turn_right_medium_sym",
-    }
-    gait_moving_lin_vel_x_range = (0.3, 1.0)
-
-    # Encode the motion primitive phase in [0, 1) as sin/cos(2 pi phase) (False: sin/cos(phase), legacy)
-    phase_encoding_2pi = False
-    # Append gait transition progress (0 waiting for touchdown, 0 -> 1 blending, 1 steady) to observations
-    use_gait_transition_obs = False
+    # Pure RL without a motion reference (False): joint targets are the default pose plus the action offsets,
+    # no imitation reward; set use_motion_prims_in_obs = False too (the frequency action is then unused)
+    use_motion_reference = True
+    # Feet air time: target swing time (s), and whether yaw-only (turning in place) commands are rewarded too
+    feet_air_time_threshold = 0.5
+    feet_air_time_when_turning = False
+    # Keep the feet apart: penalty on the horizontal ankle distance below feet_min_distance (m)
+    feet_min_distance = 0.2
+    feet_min_distance_reward_scale = 0.0
+    # Terrain curriculum by yaw tracking and survival instead of walked distance (for turning in place)
+    curriculum_by_yaw_tracking = False
 
     # x-axis linear velocity command limits (m/s)
     scaled_lin_vel_x_command_limits = [0.0, 1.0]

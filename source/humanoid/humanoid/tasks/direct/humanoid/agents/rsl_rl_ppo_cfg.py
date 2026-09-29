@@ -151,5 +151,5 @@ class VAIMPPPORunnerCfg(RslRlOnPolicyRunnerCfg):
 
 
 @configclass
-class VAIMPMultiGaitPPORunnerCfg(VAIMPPPORunnerCfg):
-    experiment_name = "vaimp_multigait"
+class VAIMPRotationPPORunnerCfg(VAIMPPPORunnerCfg):
+    experiment_name = "vaimp_rotation"

@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import gymnasium as gym
-import math
 import torch
 from collections.abc import Sequence
 
 import isaaclab.utils.math as math_utils
 
 from modules.motion_prim import MotionPrim
-from modules.reference_gait import gait_rewards
 
 from .aimp_env_cfg import AIMPEnvCfg
 from .g1_env import G1Env
@@ -58,42 +56,17 @@ class AIMPEnv(G1Env):
                 "feet_slide",
                 "undesired_contact",
                 "feet_alignment",
-                "gait_contact_match",
                 "foot_yaw_slip",
+                "feet_min_distance",
             ]
         }
 
         # For rewards
         self.undesired_contact_ids, _ = self.contact_sensor.find_bodies(self.cfg.undesired_contact_link_names)
         self.feet_link_ids, feet_link_names = self.robot.find_bodies(".*_ankle_roll_link")
-
-        # Reference foot schedule, columns are (left, right) as in the contact sensor's feet_ids
-        self.use_gait_schedule = (self.cfg.gait_contact_match_reward_scale != 0.0
-                                  or self.cfg.foot_yaw_slip_reward_scale != 0.0)
-        # Gait-conditioned commands: gait of each env and motion primitive id of each gait
-        self.gait_ids = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
-        if self.cfg.gait_sampling_probs is not None:
-            prim_names = list(self.cfg.motion_prim_cfg.motion_data_filenames)
-            self.gait_names = list(self.cfg.gait_sampling_probs)
-            self.gait_probs = torch.tensor([self.cfg.gait_sampling_probs[g] for g in self.gait_names], device=self.device)
-            gait_prim_names = [self.cfg.gait_prims[g] for g in self.gait_names if g != "turn"]
-            if "turn" in self.gait_names:
-                gait_prim_names += [self.cfg.gait_prims["turn_left"], self.cfg.gait_prims["turn_right"]]
-            missing = [name for name in gait_prim_names if name not in prim_names]
-            assert not missing, f"Motion primitives {missing} of sampled gaits are not loaded: {prim_names}"
-            # moving gaits map to their primitive; turn is resolved per env by the yaw command sign
-            self.gait_prim_ids = torch.tensor(
-                [prim_names.index(self.cfg.gait_prims[g]) if g != "turn" else -1 for g in self.gait_names], device=self.device
-            )
-            self.turn_gait_id = self.gait_names.index("turn") if "turn" in self.gait_names else -1
-            if self.turn_gait_id >= 0:
-                self.turn_left_prim_id = prim_names.index(self.cfg.gait_prims["turn_left"])
-                self.turn_right_prim_id = prim_names.index(self.cfg.gait_prims["turn_right"])
-
-        if self.use_gait_schedule:
-            assert feet_link_names == ["left_ankle_roll_link", "right_ankle_roll_link"], feet_link_names
-            if self.motion_prim.swing_table is None:
-                self.motion_prim.initialize_swing_schedule(self.cfg.gait_schedule_lift_threshold)
+        # feet body indices of the articulation and of the contact sensor must refer to the same feet
+        _, feet_sensor_names = self.contact_sensor.find_bodies(".*_ankle_roll_link")
+        assert feet_link_names == feet_sensor_names, (feet_link_names, feet_sensor_names)
 
     def _setup_scene(self):
         return super()._setup_scene()
@@ -104,7 +77,8 @@ class AIMPEnv(G1Env):
  
         # Update frequency, motion prims, and advance internal states
         self.motion_prim.advance_states(self.actions[:, 0] * self.cfg.frequency_action_scale)
-        self.processed_actions = self.motion_prim.motion_prims + self.actions[:, 1:] * self.cfg.offset_action_scale
+        reference = self.motion_prim.motion_prims if self.cfg.use_motion_reference else self.motion_prim.motionless_pose
+        self.processed_actions = reference + self.actions[:, 1:] * self.cfg.offset_action_scale
 
     def _reset_idx(self, env_ids):
         # Reset motion primitive manager states
@@ -121,22 +95,15 @@ class AIMPEnv(G1Env):
 
         if self.cfg.use_motion_prims_in_obs:
             motion_prim_deviations = self.robot.data.joint_pos[:, self.actuated_joint_ids] - self.motion_prim.get_current_motion_prims()
-            phase_angle = self.motion_prim.motion_prim_phase
-            if self.cfg.phase_encoding_2pi:
-                phase_angle = 2.0 * math.pi * phase_angle
-            motion_prim_phases = torch.stack([torch.sin(phase_angle), torch.cos(phase_angle)], dim=-1)
+            motion_prim_phases = torch.stack([torch.sin(self.motion_prim.motion_prim_phase), torch.cos(self.motion_prim.motion_prim_phase)], dim=-1)
             motion_prim_freqs = self.motion_prim.motion_prim_frequency.clone().unsqueeze(-1)
             motion_prim_freqs = 2.0 * (motion_prim_freqs - self.motion_prim.cfg.frequency_idx_range[0]) / (self.motion_prim.cfg.frequency_idx_range[1] - self.motion_prim.cfg.frequency_idx_range[0]) - 1.0
 
-            motion_prim_terms = [motion_prim_deviations, motion_prim_phases, motion_prim_freqs]
-            if self.cfg.use_gait_transition_obs:
-                motion_prim_terms.append(self.motion_prim.transition_progress().unsqueeze(-1))
-
-            observations["critic"] = torch.cat([observations["critic"]] + motion_prim_terms, dim=-1)
+            observations["critic"] = torch.cat([observations["critic"], motion_prim_deviations, motion_prim_phases, motion_prim_freqs], dim=-1)
 
             if self.cfg.observation_noises.enable:
                 self.apply_observation_noises({"joint_pos": motion_prim_deviations})
-            observations["policy"] = torch.cat([observations["policy"]] + motion_prim_terms, dim=-1)
+            observations["policy"] = torch.cat([observations["policy"], motion_prim_deviations, motion_prim_phases, motion_prim_freqs], dim=-1)
 
         if not self.cfg.use_base_lin_vel_obs:
             # Remove base linear velocity information from actor's observations
@@ -148,6 +115,8 @@ class AIMPEnv(G1Env):
         # imitation error, default, 2026-04-29_17-06-04
         imitation_error = torch.abs(self.motion_prim.motion_prims - self.robot.data.joint_pos[:, self.actuated_joint_ids])
         imitation_error = self.linear_tolerance_fn(torch.sum(imitation_error, dim=1), 0.0, 5.0, 0.01)
+        if not self.cfg.use_motion_reference:
+            imitation_error = torch.zeros_like(imitation_error)
         
         # yaw rate tracking
         yaw_rate_error = torch.abs(self.commands[:, 2] - self.robot.data.root_ang_vel_w[:, 2])
@@ -175,9 +144,12 @@ class AIMPEnv(G1Env):
         # feet air time
         first_contact = self.contact_sensor.compute_first_contact(self.step_dt)[:, self.feet_ids]
         last_air_time = self.contact_sensor.data.last_air_time[:, self.feet_ids]
-        feet_air_time = torch.sum((last_air_time - 0.5) * first_contact, dim=1)
+        feet_air_time = torch.sum((last_air_time - self.cfg.feet_air_time_threshold) * first_contact, dim=1)
         # no reward for zero command
-        feet_air_time *= torch.norm(self.commands[:, :2], dim=1) > 0.1
+        stepping_command = torch.norm(self.commands[:, :2], dim=1) > 0.1
+        if self.cfg.feet_air_time_when_turning:
+            stepping_command |= torch.abs(self.commands[:, 2]) > 0.1
+        feet_air_time *= stepping_command
 
         # flat orientation
         flat_orientation = torch.sum(torch.square(self.robot.data.projected_gravity_b[:, :2]), dim=1)
@@ -203,20 +175,10 @@ class AIMPEnv(G1Env):
         feet_contacts = torch.max(torch.norm(self.contact_sensor.data.net_forces_w_history[:, :, self.feet_ids], dim=-1), dim=1)[0] > 1.0
         feet_slide = torch.sum(body_vel.norm(dim=-1) * feet_contacts, dim=-1)
 
-        # reference foot schedule: swing foot in the air, stance foot planted without twisting
-        gait_contact_match = torch.zeros(self.num_envs, device=self.device)
-        foot_yaw_slip = torch.zeros(self.num_envs, device=self.device)
-        if self.use_gait_schedule:
-            turning = torch.abs(self.commands[:, 2]) >= self.cfg.gait_schedule_turning_threshold
-            if self.cfg.gait_sampling_probs is not None:
-                # the FK schedule is only reliable for the turn-in-place references
-                turning &= self.gait_ids == self.turn_gait_id
-                # and it is not the target while blending from another gait or waiting for touchdown
-                turning &= ~self.motion_prim.is_transitioning & ~self.motion_prim.transition_pending
-            feet_yaw_rate = self.robot.data.body_ang_vel_w[:, self.feet_link_ids, 2]
-            gait_contact_match, foot_yaw_slip = gait_rewards(
-                self.motion_prim.reference_swing(), feet_contacts, feet_yaw_rate, turning
-            )
+        # stance foot yaw slip: pivoting on a planted foot instead of stepping
+        # (yaw rate clipped at 2 rad/s so that early-training flailing does not dominate)
+        feet_yaw_rate = self.robot.data.body_ang_vel_w[:, self.feet_link_ids, 2]
+        foot_yaw_slip = torch.sum(torch.clamp(torch.abs(feet_yaw_rate), max=2.0) * feet_contacts, dim=1)
 
         # undesired contacts
         undesired_contacts = torch.max(torch.norm(self.contact_sensor.data.net_forces_w_history[:, :, self.undesired_contact_ids], dim=-1), dim=1)[0] > 1.0
@@ -309,6 +271,10 @@ class AIMPEnv(G1Env):
             + turning_width_error
             + foot_crossing
         )
+
+        # horizontal distance between the feet below the minimum (feet self-collision)
+        feet_distance = torch.norm(feet_position_w[:, 0, :2] - feet_position_w[:, 1, :2], dim=1)
+        feet_min_distance = torch.clamp(self.cfg.feet_min_distance - feet_distance, min=0.0)
         
         rewards = {
             "imitation": imitation_error * self.cfg.imitation_reward_scale * self.step_dt,
@@ -327,8 +293,8 @@ class AIMPEnv(G1Env):
             "feet_slide": feet_slide * self.cfg.feet_slide_reward_scale * self.step_dt,
             "undesired_contact": undesired_contacts * self.cfg.undesired_contact_reward_scale * self.step_dt,
             "feet_alignment": feet_alignment * self.cfg.feet_alignment_reward_scale * self.step_dt,
-            "gait_contact_match": gait_contact_match * self.cfg.gait_contact_match_reward_scale * self.step_dt,
             "foot_yaw_slip": foot_yaw_slip * self.cfg.foot_yaw_slip_reward_scale * self.step_dt,
+            "feet_min_distance": feet_min_distance * self.cfg.feet_min_distance_reward_scale * self.step_dt,
         }
         total_reward = torch.sum(torch.stack(list(rewards.values())), dim=0)
 
@@ -340,10 +306,6 @@ class AIMPEnv(G1Env):
 
     def sample_new_commands(self, env_ids: Sequence[int]):
         super().sample_new_commands(env_ids)
-
-        if self.cfg.gait_sampling_probs is not None:
-            self.sample_gait_commands(env_ids)
-            return
 
         # Sample new motion primitive choices and scale x-axis velocity commands absed on their nominal velocity
         motion_prim_choice = torch.randint(0, self.motion_prim.num_motion_prims, (len(env_ids), ), device=self.device)
@@ -366,39 +328,6 @@ class AIMPEnv(G1Env):
     def update_commands(self):
         super().update_commands()
 
-        # Keep the turning direction's primitive in sync with the (possibly updated) yaw command
-        if self.cfg.gait_sampling_probs is not None:
-            self.commands[:, 3:-1] = torch.nn.functional.one_hot(self.gait_motion_prim_choice(), num_classes=self.motion_prim.num_motion_prims).float()
-
-        self.apply_motionless_commands()
-
-    def sample_gait_commands(self, env_ids: Sequence[int]):
-        """Sample a gait per env; walk/run get vx from gait_moving_lin_vel_x_range, turn gets vx = 0."""
-        gait_ids = torch.multinomial(self.gait_probs, len(env_ids), replacement=True)
-        self.gait_ids[env_ids] = gait_ids
-
-        vx = torch.empty(len(env_ids), device=self.device).uniform_(*self.cfg.gait_moving_lin_vel_x_range)
-        vx[gait_ids == self.turn_gait_id] = 0.0
-        # keep standing still envs motionless
-        vx[self.standing_still_envs[env_ids]] = 0.0
-        self.commands[env_ids, 0] = vx
-        self.commands[env_ids, 1] = 0.0
-
-        # Sets one-hot motion primitive choices and handles motionless envs
-        self.update_commands()
-
-        # Clip x-axis velocity command
-        self.commands[env_ids, 0] = torch.clip(self.commands[env_ids, 0], *self.cfg.scaled_lin_vel_x_command_limits)
-
-    def gait_motion_prim_choice(self) -> torch.Tensor:
-        """[num_envs] motion primitive id of each env's gait, turn direction by the yaw command sign."""
-        prim_ids = self.gait_prim_ids[self.gait_ids]
-        if self.turn_gait_id >= 0:
-            turn_prim_ids = torch.where(self.commands[:, 2] < 0.0, self.turn_right_prim_id, self.turn_left_prim_id)
-            prim_ids = torch.where(self.gait_ids == self.turn_gait_id, turn_prim_ids, prim_ids)
-        return prim_ids
-
-    def apply_motionless_commands(self):
         # Update command flag for motionless after updating standing still envs
         motionless_envs = torch.logical_and(torch.norm(self.commands[:, :2], dim=1) < 1e-6, torch.abs(self.commands[:, 2]) < 1e-1)
         self.commands[motionless_envs, -self.motion_prim.num_motion_prims - 1:] = 0.0
@@ -407,14 +336,22 @@ class AIMPEnv(G1Env):
         # Zero out yaw commands for motionless
         self.commands[motionless_envs, 2] = 0.0
 
-    def set_commands(self, velocity_commands: torch.Tensor, motion_prim_choice: torch.Tensor):
-        """Externally set (vx, vy, wz) commands and motion primitive choices, e.g. from a navigation policy.
+    def apply_curriculum(self, env_ids: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
+        if not self.cfg.curriculum_by_yaw_tracking:
+            return super().apply_curriculum(env_ids)
 
-        Takes effect in the next _get_observations, which also switches the motion primitive manager.
-        """
-        self.commands[:, :3] = velocity_commands
-        self.commands[:, 3:-1] = torch.nn.functional.one_hot(motion_prim_choice.long(), num_classes=self.motion_prim.num_motion_prims).float()
-        self.apply_motionless_commands()
+        # fraction of the maximum yaw tracking reward collected over the ending episode
+        elapsed = self.episode_length_buf[env_ids].float()
+        max_tracking = self.cfg.yaw_rate_reward_scale * self.step_dt * torch.clamp(elapsed, min=1.0)
+        tracking = self.episode_sums["track_ang_vel_z_exp"][env_ids] / max_tracking
+        fell = self.died[env_ids].bool()
+
+        # robots that stayed up and tracked the yaw rate progress to harder terrains, fallen ones go back
+        move_up = ~fell & (elapsed > 0) & (tracking > 0.8)
+        move_down = (fell | ((elapsed > 0) & (tracking < 0.5))) & ~move_up
+
+        self.terrain.update_env_origins(env_ids, move_up, move_down)
+        return torch.mean(self.terrain.terrain_levels.float()), torch.max(self.terrain.terrain_levels.float())
 
     def linear_tolerance_fn(self, x, c, m, value_at_margin):
         lower = -c * torch.ones_like(x)
