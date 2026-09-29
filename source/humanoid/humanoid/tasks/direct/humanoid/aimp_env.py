@@ -148,13 +148,6 @@ class AIMPEnv(G1Env):
         # imitation error, default, 2026-04-29_17-06-04
         imitation_error = torch.abs(self.motion_prim.motion_prims - self.robot.data.joint_pos[:, self.actuated_joint_ids])
         imitation_error = self.linear_tolerance_fn(torch.sum(imitation_error, dim=1), 0.0, 5.0, 0.01)
-
-        imitation_error = self.linear_tolerance_fn(
-            imitation_error,
-            0.0,
-            5.0,
-            0.01
-        )
         
         # yaw rate tracking
         yaw_rate_error = torch.abs(self.commands[:, 2] - self.robot.data.root_ang_vel_w[:, 2])
