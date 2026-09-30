@@ -157,7 +157,7 @@ gym.register(
     },
 )
 
-# Turning in place on uneven terrain with pure RL (no motion reference), teacher and student
+# Turning in place on uneven terrain imitating turn-left/turn-right references, teacher and student
 gym.register(
     id="VAIMP-Rotation-v0",
     entry_point=f"{__name__}.vaimp_env:VAIMPEnv",

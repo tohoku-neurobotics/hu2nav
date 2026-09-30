@@ -77,8 +77,7 @@ class AIMPEnv(G1Env):
  
         # Update frequency, motion prims, and advance internal states
         self.motion_prim.advance_states(self.actions[:, 0] * self.cfg.frequency_action_scale)
-        reference = self.motion_prim.motion_prims if self.cfg.use_motion_reference else self.motion_prim.motionless_pose
-        self.processed_actions = reference + self.actions[:, 1:] * self.cfg.offset_action_scale
+        self.processed_actions = self.motion_prim.motion_prims + self.actions[:, 1:] * self.cfg.offset_action_scale
 
     def _reset_idx(self, env_ids):
         # Reset motion primitive manager states
@@ -115,8 +114,6 @@ class AIMPEnv(G1Env):
         # imitation error, default, 2026-04-29_17-06-04
         imitation_error = torch.abs(self.motion_prim.motion_prims - self.robot.data.joint_pos[:, self.actuated_joint_ids])
         imitation_error = self.linear_tolerance_fn(torch.sum(imitation_error, dim=1), 0.0, 5.0, 0.01)
-        if not self.cfg.use_motion_reference:
-            imitation_error = torch.zeros_like(imitation_error)
         
         # yaw rate tracking
         yaw_rate_error = torch.abs(self.commands[:, 2] - self.robot.data.root_ang_vel_w[:, 2])
@@ -144,12 +141,9 @@ class AIMPEnv(G1Env):
         # feet air time
         first_contact = self.contact_sensor.compute_first_contact(self.step_dt)[:, self.feet_ids]
         last_air_time = self.contact_sensor.data.last_air_time[:, self.feet_ids]
-        feet_air_time = torch.sum((last_air_time - self.cfg.feet_air_time_threshold) * first_contact, dim=1)
+        feet_air_time = torch.sum((last_air_time - 0.5) * first_contact, dim=1)
         # no reward for zero command
-        stepping_command = torch.norm(self.commands[:, :2], dim=1) > 0.1
-        if self.cfg.feet_air_time_when_turning:
-            stepping_command |= torch.abs(self.commands[:, 2]) > 0.1
-        feet_air_time *= stepping_command
+        feet_air_time *= torch.norm(self.commands[:, :2], dim=1) > 0.1
 
         # flat orientation
         flat_orientation = torch.sum(torch.square(self.robot.data.projected_gravity_b[:, :2]), dim=1)
@@ -312,6 +306,8 @@ class AIMPEnv(G1Env):
         if hasattr(self.cfg, "override_motion_prim_id"):
             print(f"[INFO] Overriding motion primitive choice, ID: {self.cfg.override_motion_prim_id}")
             motion_prim_choice[:] = self.cfg.override_motion_prim_id
+        if self.cfg.motion_prim_by_yaw_sign:
+            motion_prim_choice = (self.commands[env_ids, 2] < 0.0).long()
 
         self.commands[env_ids, 3:-1] = torch.nn.functional.one_hot(motion_prim_choice, num_classes=self.motion_prim.num_motion_prims).float()
         self.commands[env_ids, 0] *= self.motion_prim.motion_prim_vel_factors[motion_prim_choice]
@@ -327,6 +323,11 @@ class AIMPEnv(G1Env):
 
     def update_commands(self):
         super().update_commands()
+
+        # Keep the turning direction's motion primitive in sync with the yaw command
+        if self.cfg.motion_prim_by_yaw_sign:
+            motion_prim_choice = (self.commands[:, 2] < 0.0).long()
+            self.commands[:, 3:-1] = torch.nn.functional.one_hot(motion_prim_choice, num_classes=self.motion_prim.num_motion_prims).float()
 
         # Update command flag for motionless after updating standing still envs
         motionless_envs = torch.logical_and(torch.norm(self.commands[:, :2], dim=1) < 1e-6, torch.abs(self.commands[:, 2]) < 1e-1)

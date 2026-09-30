@@ -463,12 +463,33 @@ class VAIMPDistillEnvCfg_PLAY(VAIMPDistillEnvCfg):
 
 
 def configure_rotation(cfg):
-    """Turning in place on uneven terrain learned with pure RL (no motion reference).
+    """Turning in place on uneven terrain, imitating symmetric turn-left/turn-right references.
 
-    Commands are yaw rates only (|wz| < 0.1 is standing). Stepping is shaped by feet air time on yaw
-    commands, feet self-collision by a minimum feet distance, the feet alignment terms and the stance
-    foot yaw slip. The terrain curriculum follows yaw tracking and survival instead of walked distance.
+    Called after the parent __post_init__: the observation/state spaces computed there for one motion
+    primitive are corrected for the two turning primitives. Commands are yaw rates only (|wz| < 0.1 is
+    standing) and the reference follows the yaw command sign. Feet self-collision is discouraged by a
+    minimum feet distance and the stance foot yaw slip; the terrain curriculum follows yaw tracking
+    and survival instead of walked distance.
     """
+    num_prims_before = len(cfg.motion_prim_cfg.motion_data_filenames)
+
+    # symmetric in-place turning pair (kimodo_turning_v3), nominal 0.6 rad/s;
+    # order matters for motion_prim_by_yaw_sign: 0 turns left (wz >= 0), 1 turns right
+    cfg.motion_prim_cfg.motion_data_filenames = {
+        "turn_left": "kimodo_turning_v3/resampled_kimodo_turn_left_medium_sym.npz",
+        "turn_right": "kimodo_turning_v3/resampled_kimodo_turn_right_medium_sym.npz",
+    }
+    cfg.motion_prim_cfg.motion_data_vel = {
+        "turn_left": 0.0,
+        "turn_right": 0.0,
+    }
+    cfg.motion_prim_by_yaw_sign = True
+
+    # one-hot motion primitive choice in actor and critic observations
+    num_prims_delta = len(cfg.motion_prim_cfg.motion_data_filenames) - num_prims_before
+    cfg.observation_space += num_prims_delta
+    cfg.state_space += num_prims_delta
+
     # yaw rate commands only, without heading tracking
     cfg.commands.lin_vel_x_ranges = (0.0, 0.0)
     cfg.commands.lin_vel_y_ranges = (0.0, 0.0)
@@ -477,15 +498,10 @@ def configure_rotation(cfg):
     cfg.commands.heading_tracking_envs_prob = 0.0
     cfg.commands.standing_still_envs_prob = 0.1
 
-    # no reference to imitate: the frequency action is unused, keep it at zero
-    cfg.imitation_reward_scale = 0.0
     # heading targets are unused without heading tracking
     cfg.cheat_reward_scale = 0.0
 
-    # step while turning, with shorter swings than walking
-    cfg.feet_air_time_when_turning = True
-    cfg.feet_air_time_threshold = 0.3
-    # do not pivot on a planted foot and keep the feet apart
+    # do not pivot on a planted foot and keep the feet apart (the references keep >= 0.22 m)
     cfg.foot_yaw_slip_reward_scale = -1.0
     cfg.feet_min_distance = 0.2
     cfg.feet_min_distance_reward_scale = -50.0
@@ -495,9 +511,6 @@ def configure_rotation(cfg):
 
 @configclass
 class VAIMPRotationEnvCfg(VAIMPEnvCfg):
-    use_motion_reference = False
-    use_motion_prims_in_obs = False
-
     def __post_init__(self):
         super().__post_init__()
         configure_rotation(self)
@@ -505,9 +518,6 @@ class VAIMPRotationEnvCfg(VAIMPEnvCfg):
 
 @configclass
 class VAIMPRotationDistillEnvCfg(VAIMPDistillEnvCfg):
-    use_motion_reference = False
-    use_motion_prims_in_obs = False
-
     def __post_init__(self):
         super().__post_init__()
         configure_rotation(self)
@@ -515,9 +525,6 @@ class VAIMPRotationDistillEnvCfg(VAIMPDistillEnvCfg):
 
 @configclass
 class VAIMPRotationEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
-    use_motion_reference = False
-    use_motion_prims_in_obs = False
-
     def __post_init__(self):
         super().__post_init__()
         configure_rotation(self)
@@ -526,9 +533,6 @@ class VAIMPRotationEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
 
 @configclass
 class VAIMPRotationDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
-    use_motion_reference = False
-    use_motion_prims_in_obs = False
-
     def __post_init__(self):
         super().__post_init__()
         configure_rotation(self)

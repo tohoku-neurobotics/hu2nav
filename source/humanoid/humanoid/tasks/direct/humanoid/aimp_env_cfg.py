@@ -145,17 +145,14 @@ class AIMPEnvCfg(G1FlatEnvCfg):
     # Stance foot yaw slip: penalizes |yaw rate| of feet in contact (pivoting on a planted foot), 0 disables
     foot_yaw_slip_reward_scale = 0.0
 
-    # Pure RL without a motion reference (False): joint targets are the default pose plus the action offsets,
-    # no imitation reward; set use_motion_prims_in_obs = False too (the frequency action is then unused)
-    use_motion_reference = True
-    # Feet air time: target swing time (s), and whether yaw-only (turning in place) commands are rewarded too
-    feet_air_time_threshold = 0.5
-    feet_air_time_when_turning = False
     # Keep the feet apart: penalty on the horizontal ankle distance below feet_min_distance (m)
     feet_min_distance = 0.2
     feet_min_distance_reward_scale = 0.0
     # Terrain curriculum by yaw tracking and survival instead of walked distance (for turning in place)
     curriculum_by_yaw_tracking = False
+    # Choose motion primitive 0 for yaw commands >= 0 and 1 otherwise instead of at random
+    # (turning in place: primitive 0 turns left, 1 turns right)
+    motion_prim_by_yaw_sign = False
 
     # x-axis linear velocity command limits (m/s)
     scaled_lin_vel_x_command_limits = [0.0, 1.0]
