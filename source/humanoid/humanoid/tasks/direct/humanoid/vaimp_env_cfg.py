@@ -508,6 +508,9 @@ def configure_rotation(cfg):
 
     cfg.curriculum_by_yaw_tracking = True
 
+    # turning in place stays where it spawns: spawn across the whole tile (slopes, box edges), not on its platform
+    cfg.spawn_across_terrain = True
+
 
 @configclass
 class VAIMPRotationEnvCfg(VAIMPEnvCfg):

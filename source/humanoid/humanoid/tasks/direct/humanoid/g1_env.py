@@ -359,7 +359,7 @@ class G1Env(DirectRLEnv):
         ranges = torch.tensor(range_list, device=self.device)
         rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (len(env_ids), 6), device=self.device)
         
-        positions = default_root_state[:, 0:3] + self.terrain.env_origins[env_ids] + rand_samples[:, 0:3]
+        positions = self.compute_reset_positions(env_ids, default_root_state[:, 0:3], rand_samples[:, 0:3])
         orientations_delta = math_utils.quat_from_euler_xyz(rand_samples[:, 3], rand_samples[:, 4], rand_samples[:, 5])
         orientations = math_utils.quat_mul(default_root_state[:, 3:7], orientations_delta)
         self.robot.write_root_pose_to_sim(torch.cat([positions, orientations], dim=-1), env_ids)
@@ -434,6 +434,10 @@ class G1Env(DirectRLEnv):
         if self.cfg.commands.sample_standing_still_envs:
             env_ids = self.standing_still_envs.nonzero(as_tuple=False).flatten()
             self.commands[env_ids, :3] = 0.0
+
+    def compute_reset_positions(self, env_ids, default_positions, position_offsets):
+        """Root positions of resetting robots: the terrain origin plus the reset_base position range."""
+        return default_positions + self.terrain.env_origins[env_ids] + position_offsets
 
     def apply_curriculum(self, env_ids: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
         # compute the distance the robot walked

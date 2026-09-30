@@ -150,6 +150,13 @@ class AIMPEnvCfg(G1FlatEnvCfg):
     feet_min_distance_reward_scale = 0.0
     # Terrain curriculum by yaw tracking and survival instead of walked distance (for turning in place)
     curriculum_by_yaw_tracking = False
+    # Spawn anywhere within +-spawn_xy_range (m) of each terrain tile's center instead of on its central
+    # platform, e.g. on slopes and box edges, at the highest terrain point within spawn_footprint_radius (m)
+    spawn_across_terrain = False
+    spawn_xy_range = 3.0
+    spawn_footprint_radius = 0.2
+    spawn_clearance = 0.02
+    spawn_points_per_tile = 200
     # Choose motion primitive 0 for yaw commands >= 0 and 1 otherwise instead of at random
     # (turning in place: primitive 0 turns left, 1 turns right)
     motion_prim_by_yaw_sign = False
