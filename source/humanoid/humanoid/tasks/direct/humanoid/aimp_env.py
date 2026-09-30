@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gymnasium as gym
+import re
 import torch
 from collections.abc import Sequence
 
@@ -68,6 +69,17 @@ class AIMPEnv(G1Env):
         _, feet_sensor_names = self.contact_sensor.find_bodies(".*_ankle_roll_link")
         assert feet_link_names == feet_sensor_names, (feet_link_names, feet_sensor_names)
 
+        # per-joint relaxation of the imitation error while turning, see imitation_turn_relax
+        self.imitation_turn_relax = None
+        if self.cfg.imitation_turn_relax:
+            joint_names = [self.robot.joint_names[i] for i in self.actuated_joint_ids]
+            relax = torch.zeros(len(joint_names), device=self.device)
+            for pattern, value in self.cfg.imitation_turn_relax.items():
+                matched = [i for i, name in enumerate(joint_names) if re.fullmatch(pattern, name)]
+                assert matched, f"imitation_turn_relax pattern '{pattern}' matches no actuated joint: {joint_names}"
+                relax[matched] = value
+            self.imitation_turn_relax = relax
+
     def _setup_scene(self):
         return super()._setup_scene()
 
@@ -113,6 +125,10 @@ class AIMPEnv(G1Env):
     def _get_rewards(self):
         # imitation error, default, 2026-04-29_17-06-04
         imitation_error = torch.abs(self.motion_prim.motion_prims - self.robot.data.joint_pos[:, self.actuated_joint_ids])
+        if self.imitation_turn_relax is not None:
+            # free the joints that turning needs from the straight-line reference, in proportion to the yaw command
+            turning = torch.clamp(torch.abs(self.commands[:, 2]) / self.cfg.imitation_turn_relax_full_wz, max=1.0)
+            imitation_error = imitation_error * (1.0 - self.imitation_turn_relax * turning.unsqueeze(-1))
         imitation_error = self.linear_tolerance_fn(torch.sum(imitation_error, dim=1), 0.0, 5.0, 0.01)
         
         # yaw rate tracking

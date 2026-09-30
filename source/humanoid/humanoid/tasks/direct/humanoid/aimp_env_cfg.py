@@ -157,6 +157,13 @@ class AIMPEnvCfg(G1FlatEnvCfg):
     spawn_footprint_radius = 0.2
     spawn_clearance = 0.02
     spawn_points_per_tile = 200
+    # Turning-aware imitation: straight-line references (walk, run) leave turning to the yaw rate reward, and
+    # turning needs some joints to leave the reference. Their imitation error is scaled by
+    # 1 - relax * min(|wz command| / imitation_turn_relax_full_wz, 1). {joint name regex: relax in [0, 1]};
+    # empty: plain imitation of all joints
+    imitation_turn_relax: dict = {}
+    imitation_turn_relax_full_wz = 0.5  # rad/s
+
     # Choose motion primitive 0 for yaw commands >= 0 and 1 otherwise instead of at random
     # (turning in place: primitive 0 turns left, 1 turns right)
     motion_prim_by_yaw_sign = False

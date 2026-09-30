@@ -143,6 +143,12 @@ class VAIMPEnvCfg(AIMPEnvCfg):
 
     # Reward scales
     imitation_reward_scale = 6.0
+    # the walk/run references go straight: free the turning joints from imitation while turning
+    imitation_turn_relax = {
+        ".*_hip_yaw_joint": 1.0,
+        ".*_hip_roll_joint": 0.5,
+        "waist_yaw_joint": 0.5,
+    }
     yaw_rate_reward_scale = 5.0
     lin_vel_reward_scale = 5.0
     feet_air_time_reward_scale = 25.0
@@ -500,6 +506,8 @@ def configure_rotation(cfg):
 
     # heading targets are unused without heading tracking
     cfg.cheat_reward_scale = 0.0
+    # the turning references already contain the turning motion: imitate all joints
+    cfg.imitation_turn_relax = {}
 
     # do not pivot on a planted foot and keep the feet apart (the references keep >= 0.22 m)
     cfg.foot_yaw_slip_reward_scale = -1.0
