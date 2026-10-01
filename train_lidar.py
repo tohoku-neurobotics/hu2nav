@@ -23,7 +23,7 @@ parser.add_argument("--video_length", type=int, default=200, help="Length of the
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=128, help="Number of environments to simulate.")
 # VAIMP-Nav-Distill-v0
-parser.add_argument("--task", type=str, default="VAIMP-Nav-Distill-v0", help="Name of task, w/o Distill.")
+parser.add_argument("--task", type=str, default="VAIMP-Nav-Rotation-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=True, help="Load pre-trained navigation policy as warm-start.")
@@ -81,6 +81,7 @@ from rsl_rl.utils import check_nan
 
 from learn.runners import OnPolicyRunnerLoco, DistillationRunnerLoco
 from learn.env_wrapper import LocoEnvWrapper
+from learn.walk_rotation import WalkRotationLocomotion
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -179,12 +180,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         env_loco = gym.wrappers.RecordVideo(env_loco, **video_kwargs)
 
     env_loco = LocoEnvWrapper(env_loco, clip_actions=agent_cfg.clip_actions)
-    runner_loco = DistillationRunnerLoco(env_loco, agent_cfg.to_dict(), device=agent_cfg.device)
-    # load pre-trained teacher and student policy without terrain observation, 
-    # then re-train student policy together with navigation policy
+    # frozen walk and rotation students: rotation below 0.1 m/s linear velocity command, walk otherwise
     teacher_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_distill")
    
     # *************** keep this checkpoint and do not remove ***********************
+    # TODO: the walk student trained on the GPU server with turning-aware imitation goes here
     # teacher_student_load_run = '2026-05-02_10-50-02'
     # teacher_student_load_checkpoint = 'model_11600.pt'  # walk original
     # teacher_student_load_run = '2026-08-29_08-15-37_run_no_mask_1_0'
@@ -195,16 +195,18 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     teacher_student_load_checkpoint = 'model_14920.pt'  
     # *************** keep this checkpoint and do not remove ***********************
     teacher_student_checkpoint = os.path.join(teacher_student_policy_root_path, teacher_student_load_run, teacher_student_load_checkpoint)
-    print(f"[INFO] Loading pre-trained teacher-student model checkpoint from: {teacher_student_checkpoint}")
-    runner_loco.load(teacher_student_checkpoint)
 
-    humanoid_shape = (env_cfg.observation_space,)
-    policy_loco = runner_loco.get_inference_policy(device=args_cli.device)
-    humanoid_obs = torch.zeros(args_cli.num_envs, np.prod(humanoid_shape), device=args_cli.device)
-    # this is for distillation algorithm
-    humanoid_hidden_states = torch.zeros(args_cli.num_envs, HIDDEN_SIZE, device=args_cli.device) 
+    rotation_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_rotation_distill")
+    # TODO: set after training VAIMP-Rotation-v0 and VAIMP-Rotation-Distill-v0
+    rotation_student_load_run = ''
+    rotation_student_load_checkpoint = ''
+    rotation_student_checkpoint = os.path.join(rotation_student_policy_root_path, rotation_student_load_run, rotation_student_load_checkpoint)
+
+    loco = WalkRotationLocomotion(env_loco, env_cfg, agent_cfg, teacher_student_checkpoint, rotation_student_checkpoint, args_cli.device)
+    # the navigation policy sees the locomotion observation without the gait block
+    humanoid_shape = (loco.humanoid_obs_dim,)
     # write git state to logs
-    runner_loco.add_git_repo_to_log(__file__)
+    loco.runner_walk.add_git_repo_to_log(__file__)
     # *********************** locomotion ***********************
 
 
@@ -230,17 +232,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
 
     # *********************** co-train locomotion and navigation ***********************
-    obs_dict_loco, extras_loco = runner_loco.env.reset()
+    obs_dict_loco, extras_loco = env_loco.reset()
     robot_global_pose_isaac = extras_loco['robot_pose'].clone()
     init_quadruped_pose_w = compute_init_quadruped_pose_w(robot_global_pose_isaac)
     global_quadruped_pose_nav = quadruped_w_2_init(robot_global_pose_isaac, init_quadruped_pose_w)
   
-    humanoid_hidden_states = runner_loco.alg.student.get_hidden_state()
-    if humanoid_hidden_states is None:
-        humanoid_hidden_states = torch.zeros(args_cli.num_envs, HIDDEN_SIZE, device=args_cli.device)
-    else:
-        humanoid_hidden_states = humanoid_hidden_states[0].squeeze(0)
-    humanoid_obs = obs_dict_loco['policy'] 
+    obs_dict_loco = loco.reset()
+    humanoid_hidden_states = loco.hidden_state()
+    humanoid_obs = loco.humanoid_obs(obs_dict_loco)
 
     obs_dict_nav, _ = runner_nav.env.reset()
 
@@ -283,22 +282,21 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                 actions_nav_tensor = torch.from_numpy(actions_nav).to(args_cli.device)
                 zeros = torch.zeros(actions_nav_tensor.shape[0], 1, device=args_cli.device)
                 # insert a zero column into actions_nav_tensor because the y-direction velocity command is always zero
-                commands_for_loco = torch.cat((actions_nav_tensor[:, :1], zeros, actions_nav_tensor[:, 1:]), dim=1)
-                # manually reset velocity commands for locomotion policy
-                obs_dict_loco['policy'][:, 52:55] = commands_for_loco
-                obs_dict_loco['critic'][:, 55:58] = commands_for_loco
+                commands_nav = torch.cat((actions_nav_tensor[:, :1], zeros, actions_nav_tensor[:, 1:]), dim=1)
+                # below 0.1 m/s the rotation student with zero linear velocity, otherwise the walk student
+                obs_dict_loco = loco.command(commands_nav)
                 # **************************** Rollout loco ****************************
                 terminateds_humanoid = torch.zeros(args_cli.num_envs, dtype=torch.bool, device=args_cli.device)
                 truncateds_humanoid = torch.zeros(args_cli.num_envs, dtype=torch.bool, device=args_cli.device)
                 rewards_loco_sum = torch.zeros(args_cli.num_envs, dtype=torch.bool, device=args_cli.device)
                 for j in range(N_LOCO):
-                    actions_loco = policy_loco(obs_dict_loco)
+                    actions_loco = loco.act(obs_dict_loco)
 
                     # Step the environment
                     obs_dict_loco, rewards_loco, terminateds_loco, truncateds_loco, extras_loco = \
-                        runner_loco.env.step(actions_loco.to(args_cli.device))
+                        env_loco.step(actions_loco.to(args_cli.device))
                     # Check for NaN values from the environment
-                    if runner_loco.cfg.get("check_for_nan", True):
+                    if loco.runner_walk.cfg.get("check_for_nan", True):
                         check_nan(obs_dict_loco, rewards_loco, terminateds_loco | truncateds_loco)
                     # Move to device
                     obs_dict_loco, rewards_loco, terminateds_loco, truncateds_loco = (
@@ -313,19 +311,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                     truncateds_humanoid = truncateds_humanoid | truncateds_loco
                     dones_humanoid = terminateds_humanoid | truncateds_humanoid
                     indices_dones_humanoid = torch.where(dones_humanoid)[0].tolist()
-                    # if any dones during N_LOCO steps
-                    if len(indices_dones_humanoid) > 0:
-                        zeros_command = torch.zeros(len(indices_dones_humanoid), 3, device=args_cli.device, dtype=torch.float32)
-                        commands_for_loco[indices_dones_humanoid, :] = zeros_command
-                    obs_dict_loco['policy'][:, 52:55] = commands_for_loco
-                    obs_dict_loco['critic'][:, 55:58] = commands_for_loco
-                    
-                    humanoid_hidden_states = runner_loco.alg.student.get_hidden_state()
-                    if humanoid_hidden_states is None:
-                        humanoid_hidden_states = torch.zeros(args_cli.num_envs, HIDDEN_SIZE, device=args_cli.device)
-                    else:
-                        humanoid_hidden_states = humanoid_hidden_states[0].squeeze(0)
-                    humanoid_obs = obs_dict_loco['policy']
+                    # if any dones during N_LOCO steps, stop them until the next navigation command
+                    obs_dict_loco = loco.handle_dones(terminateds_loco | truncateds_loco, dones_humanoid, obs_dict_loco)
+
+                    humanoid_hidden_states = loco.hidden_state()
+                    humanoid_obs = loco.humanoid_obs(obs_dict_loco)
                 robot_global_pose_isaac = extras_loco['robot_pose'].clone()
                 if len(indices_dones_humanoid) > 0:
                     init_quadruped_pose_w[indices_dones_humanoid, :] = compute_init_quadruped_pose_w(robot_global_pose_isaac[indices_dones_humanoid, :])

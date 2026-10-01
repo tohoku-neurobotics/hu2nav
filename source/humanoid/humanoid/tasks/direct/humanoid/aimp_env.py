@@ -345,6 +345,9 @@ class AIMPEnv(G1Env):
             motion_prim_choice = (self.commands[:, 2] < 0.0).long()
             self.commands[:, 3:-1] = torch.nn.functional.one_hot(motion_prim_choice, num_classes=self.motion_prim.num_motion_prims).float()
 
+        self.apply_motionless_commands()
+
+    def apply_motionless_commands(self):
         # Update command flag for motionless after updating standing still envs
         motionless_envs = torch.logical_and(torch.norm(self.commands[:, :2], dim=1) < 1e-6, torch.abs(self.commands[:, 2]) < 1e-1)
         self.commands[motionless_envs, -self.motion_prim.num_motion_prims - 1:] = 0.0
@@ -352,6 +355,15 @@ class AIMPEnv(G1Env):
 
         # Zero out yaw commands for motionless
         self.commands[motionless_envs, 2] = 0.0
+
+    def set_commands(self, velocity_commands: torch.Tensor, motion_prim_choice: torch.Tensor):
+        """Externally set (vx, vy, wz) commands and motion primitive choices, e.g. from a navigation policy.
+
+        Takes effect in the next _get_observations, which also switches the motion primitive manager.
+        """
+        self.commands[:, :3] = velocity_commands
+        self.commands[:, 3:-1] = torch.nn.functional.one_hot(motion_prim_choice.long(), num_classes=self.motion_prim.num_motion_prims).float()
+        self.apply_motionless_commands()
 
     def apply_curriculum(self, env_ids: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
         if not self.cfg.curriculum_by_yaw_tracking:

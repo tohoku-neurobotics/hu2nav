@@ -263,6 +263,11 @@ class VAIMPDistillEnvCfg(VAIMPEnvCfg):
 
         self.state_space = self.observation_space + 3 + 187  # with 3 body linear velocities  
 
+        # the teacher handles every terrain level: spread the students evenly over all levels instead of a
+        # curriculum (for rotation, the yaw tracking curriculum would hold the students at level 0)
+        self.enable_curriculum = False
+        self.terrain.max_init_terrain_level = None
+
 @configclass
 class VAIMPNavEnvCfg(VAIMPEnvCfg):
 
@@ -548,3 +553,31 @@ class VAIMPRotationDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
         super().__post_init__()
         configure_rotation(self)
         self.commands.ang_vel_z_ranges = (-0.7, 0.7)
+
+
+@configclass
+class VAIMPNavRotationDistillEnvCfg(VAIMPNavDistillEnvCfg):
+    """Navigation env shared by the frozen walk and rotation students.
+
+    Motion primitives: 0 walkslow_loop (walk student), 1/2 turn left/right (rotation student). The navigation
+    loop sets commands and primitive choices through AIMPEnv.set_commands.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        num_prims_before = len(self.motion_prim_cfg.motion_data_filenames)
+        self.motion_prim_cfg.motion_data_filenames = {
+            "walkslow_loop": "resampled_walkslow_loop_reduce.npz",
+            "turn_left": "kimodo_turning_v3/resampled_kimodo_turn_left_medium_sym.npz",
+            "turn_right": "kimodo_turning_v3/resampled_kimodo_turn_right_medium_sym.npz",
+        }
+        self.motion_prim_cfg.motion_data_vel = {
+            "walkslow_loop": 1.0,
+            "turn_left": 0.0,
+            "turn_right": 0.0,
+        }
+        # one-hot motion primitive choice in actor and critic observations
+        num_prims_delta = len(self.motion_prim_cfg.motion_data_filenames) - num_prims_before
+        self.observation_space += num_prims_delta
+        self.state_space += num_prims_delta
