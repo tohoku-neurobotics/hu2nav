@@ -19,7 +19,7 @@ parser.add_argument("--device", type=str, default="cuda:0", help="running device
 
 args = parser.parse_args()
 
-from policy_nav.on_policy_runner import OnPolicyRunner
+from policy_nav.on_policy_runner_lidar import OnPolicyRunner
 import wandb
 from environment.env_wrapper import MultiEnvManager
 from environment.env import CrowdSim
@@ -32,7 +32,7 @@ torch.backends.cudnn.benchmark = False
 
 def main():
     device = torch.device(args.device)
-    experiment_name = 'crowd_navigation'
+    experiment_name = 'crowd_navigation_lidar'
     env = MultiEnvManager(seed=args.seed, num_envs=args.num_envs)
     env_eval = CrowdSim(eval=True, seed=args.seed)
     # specify directory for logging experiments

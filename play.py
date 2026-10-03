@@ -209,7 +209,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # *********************** navigation ***********************
     env_nav = MultiEnvManager(seed=args_cli.seed, num_envs=args_cli.num_envs)
-    nav_path_prefix = "./logs/nav/asymmetric_rl/2026-06-15_18-48-30/model_1460"
+    # model_1460
+    nav_path_prefix = "./logs/nav/asymmetric_rl/2026-06-15_18-48-30/model_2400"
     # create runner
     if agent_cfg.algorithm.class_name == "Distillation":
         runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), device=args_cli.device, seed=args_cli.seed)

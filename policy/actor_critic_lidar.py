@@ -9,8 +9,7 @@ from .encoder_lidar import EncoderLidar
 from .encoder_obstacles import EncoderObstacles
 
 class ActorCritic(nn.Module):
-    def __init__(self, humanoid_shape, lidar_shape, 
-                       goal_action_dim, robot_state_dim, obstacle_state_dim, num_actions, 
+    def __init__(self, humanoid_shape, lidar_shape, goal_action_dim, num_actions, 
                        activation="elu", init_noise_std=1.0,):
         super().__init__()
 

@@ -1,3 +1,5 @@
+import copy
+
 from isaaclab.assets import ArticulationCfg
 from isaaclab.envs import ViewerCfg
 import isaaclab.envs.mdp as mdp
@@ -523,6 +525,11 @@ def configure_rotation(cfg):
 
     # turning in place stays where it spawns: spawn across the whole tile (slopes, box edges), not on its platform
     cfg.spawn_across_terrain = True
+
+    # also perfectly flat tiles (flat at every level): without them the turning gait fell ~20% of the time on flat
+    # floors, which even the easiest rough tiles are not. A copy, so that walking and running keep their terrain.
+    cfg.terrain.terrain_generator = copy.deepcopy(cfg.terrain.terrain_generator)
+    cfg.terrain.terrain_generator.sub_terrains["flat"] = terrain_gen.MeshPlaneTerrainCfg(proportion=0.25)
 
 
 @configclass

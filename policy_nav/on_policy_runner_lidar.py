@@ -128,8 +128,10 @@ class OnPolicyRunner:
             done_eval = False
             episode_len = 0
             while not done_eval:
+                t1 = time.time()
                 with torch.no_grad():
                     action_eval = self.alg.actor_critic.act_inference(lidar_eval, goal_action_eval)
+                # print('time: ', time.time() - t1) # 0.6ms
                 action_eval_flatten = action_eval.flatten()
                 obs_dict_eval, _, terminated_eval, truncated_eval, info_eval = self.env_eval.step(action_eval_flatten)
                 robot_state_eval = obs_dict_eval['robot']
@@ -150,11 +152,11 @@ class OnPolicyRunner:
                         success = success + 1
                         success_len.append(episode_len)
                         save_log_env_file = 'it_' + str(it) + '_eval_' + str(eval_i) + '_success.npz'
-                        print(eval_i, ' episode success')
+                        print(eval_i, ' episode success', episode_len)
                     elif info_eval['collision']:
                         collision = collision + 1
                         save_log_env_file = 'it_' + str(it) + '_eval_' + str(eval_i) + '_failure_collision.npz'
-                        print(eval_i, ' episode collision')
+                        print(eval_i, ' episode collision', episode_len)
                     elif info_eval['out_area']:
                         out_area = out_area + 1
                         save_log_env_file = 'it_' + str(it) + '_eval_' + str(eval_i) + '_failure_out_area.npz'
@@ -162,7 +164,7 @@ class OnPolicyRunner:
                     elif info_eval['timeout']:
                         timeout = timeout + 1
                         save_log_env_file = 'it_' + str(it) + '_eval_' + str(eval_i) + '_failure_timeout.npz'
-                        print(eval_i, ' episode timeout')
+                        print(eval_i, ' episode timeout', episode_len)
                     else:
                         raise NotImplementedError(info_eval)
             if eval_i < 10 or save_all:

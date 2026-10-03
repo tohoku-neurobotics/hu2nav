@@ -185,20 +185,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
    
     # *************** keep this checkpoint and do not remove ***********************
     # TODO: the walk student trained on the GPU server with turning-aware imitation goes here
-    # teacher_student_load_run = '2026-05-02_10-50-02'
-    # teacher_student_load_checkpoint = 'model_11600.pt'  # walk original
-    # teacher_student_load_run = '2026-08-29_08-15-37_run_no_mask_1_0'
-    # teacher_student_load_checkpoint = 'model_14980.pt'
-    # teacher_student_load_run = '2026-09-03_07-09-58'
-    # teacher_student_load_checkpoint = 'model_14960.pt'
-    teacher_student_load_run = '2026-09-18_21-40-56_global_mask_v1'  # global mask walk v1, 
-    teacher_student_load_checkpoint = 'model_14920.pt'  
+    teacher_student_load_run = '2026-05-02_10-50-02'
+    teacher_student_load_checkpoint = 'model_11600.pt'  # walk original
     # *************** keep this checkpoint and do not remove ***********************
     teacher_student_checkpoint = os.path.join(teacher_student_policy_root_path, teacher_student_load_run, teacher_student_load_checkpoint)
 
     rotation_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_rotation_distill")
     # TODO: set after training VAIMP-Rotation-v0 and VAIMP-Rotation-Distill-v0
-    rotation_student_load_run = ''
+    rotation_student_load_run = '2026-10-01_08-45-59_rotation_student_all_levels'
     rotation_student_load_checkpoint = ''
     rotation_student_checkpoint = os.path.join(rotation_student_policy_root_path, rotation_student_load_run, rotation_student_load_checkpoint)
 
@@ -246,17 +240,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     runner_nav.alg.actor_critic.train() # switch to train mode (for dropout for example)
     lidar = obs_dict_nav['lidar']
     goal_action = obs_dict_nav['goal_action']
-    robot_state = obs_dict_nav['robot']
-    obstacle_states = obs_dict_nav['obstacles']
-    previous_robot_state = obs_dict_nav['robot']
-    previous_obstacle_states = obs_dict_nav['obstacles']
     humanoid = torch.cat((humanoid_obs, humanoid_hidden_states), dim=-1)
     lidar = torch.from_numpy(lidar).to(args_cli.device).float()
     goal_action = torch.from_numpy(goal_action).to(args_cli.device).float()
-    robot_state = torch.from_numpy(robot_state).to(args_cli.device).float()
-    obstacle_states = torch.from_numpy(obstacle_states).to(args_cli.device).float()
-    previous_robot_state = torch.from_numpy(previous_robot_state).to(args_cli.device).float()
-    previous_obstacle_states = torch.from_numpy(previous_obstacle_states).to(args_cli.device).float()
     
     rewbuffer = deque(maxlen=100)
     lenbuffer = deque(maxlen=100)
@@ -277,8 +263,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             # Rollout nav
             for i in range(runner_nav.num_steps_per_env):
                 # sample action from navigation policy, and use it to update the commands for locomotion policy
-                actions_nav = runner_nav.alg.act(humanoid, lidar, goal_action, robot_state, obstacle_states, 
-                                                 previous_robot_state, previous_obstacle_states)
+                actions_nav = runner_nav.alg.act(humanoid, lidar, goal_action)
                 actions_nav_tensor = torch.from_numpy(actions_nav).to(args_cli.device)
                 zeros = torch.zeros(actions_nav_tensor.shape[0], 1, device=args_cli.device)
                 # insert a zero column into actions_nav_tensor because the y-direction velocity command is always zero
@@ -343,13 +328,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                 # **************************** Rollout nav ****************************
                 obs_dict_nav, rewards_nav, terminateds_nav, truncateds_nav, infos_nav = runner_nav.env.step(actions_nav_update)
                 
-                previous_robot_state = robot_state.cpu().numpy()
-                previous_obstacle_states = obstacle_states.cpu().numpy()
-
                 lidar = obs_dict_nav['lidar']
                 goal_action = obs_dict_nav['goal_action']
-                robot_state = obs_dict_nav['robot']
-                obstacle_states = obs_dict_nav['obstacles']
 
                 # if navigation envs are done, the locomotion envs should be also reset
                 reset_mask_nav = np.logical_or(terminateds_nav, truncateds_nav)
@@ -358,17 +338,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                     init_quadruped_pose_w[reset_indices_nav, :] = compute_init_quadruped_pose_w(robot_global_pose_isaac[reset_indices_nav, :])
                     global_quadruped_pose_nav[reset_indices_nav, :] = quadruped_w_2_init(robot_global_pose_isaac[reset_indices_nav, :],
                                                                                          init_quadruped_pose_w[reset_indices_nav, :])
-                    previous_robot_state[reset_indices_nav] = robot_state[reset_indices_nav]
-                    previous_obstacle_states[reset_indices_nav] = obstacle_states[reset_indices_nav]
 
                 # update nav terminations    
                 humanoid = torch.cat((humanoid_obs, humanoid_hidden_states), dim=-1)
                 lidar = torch.from_numpy(lidar).to(args_cli.device).float()
                 goal_action = torch.from_numpy(goal_action).to(args_cli.device).float()
-                robot_state = torch.from_numpy(robot_state).to(args_cli.device).float()
-                obstacle_states = torch.from_numpy(obstacle_states).to(args_cli.device).float()
-                previous_robot_state = torch.from_numpy(previous_robot_state).to(args_cli.device).float()
-                previous_obstacle_states = torch.from_numpy(previous_obstacle_states).to(args_cli.device).float()
                 rewards_nav = torch.from_numpy(rewards_nav).to(args_cli.device).float()
                 terminateds_nav = torch.from_numpy(terminateds_nav).to(args_cli.device).float()
                 # rewards_nav = rewards_nav + rewards_loco_sum * 0.01

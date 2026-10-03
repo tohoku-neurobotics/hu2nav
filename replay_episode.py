@@ -15,11 +15,11 @@ use_laser = True
 
 n_laser = 1800
 
-log_file = 'it_0_eval_5_success'
+log_file = 'it_0_eval_10_success'
 
-# specific_file_name = './log_env/eval_episodes-2026-02-06_17-18-08/' + log_file + '.npz'
 # specific_file_name = './logs/run_xxx/crowd_navigation/2026-06-13_12-10-54/eval_2880-978/eval_episodes/' + log_file + '.npz'
-specific_file_name = 'visualize_episode.npz'
+specific_file_name = './logs/run_xxx/crowd_navigation_lidar/2026-06-26_11-13-55/eval_2580-994/eval_episodes/' + log_file + '.npz'
+# specific_file_name = 'visualize_episode.npz'
 
 
 log_env = np.load(specific_file_name)
@@ -46,7 +46,8 @@ for i in range(steps):
     # obstacles[i], px, py, radius, vx, vy
     if use_laser:
         scan_intersection = []
-        robot_pose_new = np.array([robot[i][0], robot[i][1], robot[i][6]], dtype=np.float32)
+        # robot_pose_new = np.array([robot[i][0], robot[i][1], robot[i][6]], dtype=np.float32)
+        robot_pose_new = np.array([robot[i][0], robot[i][1], robot[i][5]], dtype=np.float32)
         obstacles_circles = obstacles[i][:, :3]
         scans_raw, scan_lines = cal_laser(obstacles_circles, robot_pose_new)
 
@@ -59,10 +60,12 @@ for i in range(steps):
         human_circle = plt.Circle(obstacles[i][obstacle_i, 0:2], obstacles[i][obstacle_i, 2], fill=False, color='b')
         ax.add_artist(human_circle)
     ax.add_artist(plt.Circle((robot[i][0], robot[i][1]), radius_robot, fill=True, color='r'))
-    ax.add_artist(plt.Circle((robot[i][2], robot[i][3]), radius, fill=True, color='g'))
+    # ax.add_artist(plt.Circle((robot[i][2], robot[i][3]), radius, fill=True, color='g'))
+    ax.add_artist(plt.Circle((robot[i][3], robot[i][4]), radius, fill=True, color='g'))
     plt.text(-3.5, -3.5, str(round(i * 0.2, 2)), fontsize=20)
 
-    x, y, theta = robot[i][0], robot[i][1], robot[i][6]
+    # x, y, theta = robot[i][0], robot[i][1], robot[i][6]
+    x, y, theta = robot[i][0], robot[i][1], robot[i][5]
     dx = cos(theta)
     dy = sin(theta)
     ax.arrow(x, y, dx, dy,

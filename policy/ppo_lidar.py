@@ -78,10 +78,10 @@ class PPO:
         self.max_grad_norm = max_grad_norm
         self.use_clipped_value_loss = use_clipped_value_loss
 
-    def init_storage(self, num_envs, num_transitions_per_env, num_obstacles,
-                           humanoid_shape, lidar_shape, goal_action_dim, robot_state_dim, obstacle_state_dim, num_actions):
-        self.storage = RolloutStorage(num_envs, num_transitions_per_env, num_obstacles,
-                                      humanoid_shape, lidar_shape, goal_action_dim, robot_state_dim, obstacle_state_dim, num_actions, 
+    def init_storage(self, num_envs, num_transitions_per_env,
+                           humanoid_shape, lidar_shape, goal_action_dim, num_actions):
+        self.storage = RolloutStorage(num_envs, num_transitions_per_env,
+                                      humanoid_shape, lidar_shape, goal_action_dim, num_actions, 
                                       self.device)
 
     def test_mode(self):
@@ -90,8 +90,7 @@ class PPO:
     def train_mode(self):
         self.actor_critic.train()
 
-    def act(self, humanoid, lidar, goal_action, robot_state, obstacle_states, 
-                  previous_robot_state, previous_obstacle_states):
+    def act(self, humanoid, lidar, goal_action):
         # Compute the actions and values
         raw_actions, scaled_actions = self.actor_critic.act(humanoid, lidar, goal_action)
         self.transition.actions = raw_actions.detach()
@@ -103,10 +102,6 @@ class PPO:
         self.transition.humanoid = humanoid
         self.transition.lidar = lidar
         self.transition.goal_action = goal_action
-        self.transition.robot_state = robot_state
-        self.transition.obstacle_states = obstacle_states
-        self.transition.previous_robot_state = previous_robot_state
-        self.transition.previous_obstacle_states = previous_obstacle_states
         return scaled_actions
     
     def process_env_step(self, rewards, terminateds, infos):
@@ -133,8 +128,7 @@ class PPO:
         mean_autoenc_loss = 0
 
         generator = self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
-        for humanoid_batch, lidar_batch, goal_action_batch, robot_state_batch, obstacle_states_batch, \
-            previous_robot_state_batch, previous_obstacle_states_batch, \
+        for humanoid_batch, lidar_batch, goal_action_batch, \
             actions_batch, target_values_batch, advantages_batch, returns_batch, old_actions_log_prob_batch, \
             old_mu_batch, old_sigma_batch in generator:
 

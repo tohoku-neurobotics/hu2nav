@@ -21,7 +21,7 @@ parser.add_argument("--video_length", type=int, default=2000, help="Length of th
 parser.add_argument(
     "--disable_fabric", action="store_true", default=False, help="Disable fabric and use USD I/O operations."
 )
-parser.add_argument("--num_envs", type=int, default=128, help="Number of environments to simulate.")
+parser.add_argument("--num_envs", type=int, default=64, help="Number of environments to simulate.")
 # VAIMP-Distill-Play-v0
 # G1Rough-Play-v0
 parser.add_argument("--task", type=str, default="VAIMP-Distill-Play-v0", help="Name of the task.")
@@ -115,8 +115,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     log_root_path = os.path.abspath(log_root_path)
 
     if agent_cfg.class_name == "OnPolicyRunner":
-        # load_run = '2026-03-19_08-06-20'
-        # load_checkpoint = 'model_9200.pt'
         load_run = '2026-04-29_17-06-04'
         load_checkpoint = 'model_8400.pt'
     elif agent_cfg.class_name == "DistillationRunner":
@@ -164,41 +162,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # obtain the trained policy for inference
     policy = runner.get_inference_policy(device=env.unwrapped.device)
 
-
-    # from rsl_rl.models import RNNModel
-    # from rsl_rl.utils import resolve_callable, resolve_obs_groups
-
-    # obs = {"policy": torch.zeros(args_cli.num_envs, 107, dtype=torch.float32, device=args_cli.device),
-    #        "critic": torch.zeros(args_cli.num_envs, 297, dtype=torch.float32, device=args_cli.device)}
-    # obs_groups = {"student": ["policy"], "teacher": ["critic"]}
-    # cfg_student = {
-    #     "hidden_dims": [128, 128, 128],
-    #     "activation": "elu",
-    #     "obs_normalization": False,
-    #     "distribution_cfg": {
-    #         "class_name": "GaussianDistribution",
-    #         "init_std": 0.1,
-    #         "std_type": "scalar"
-    #     },
-    #     "rnn_type": "lstm",
-    #     "rnn_hidden_dim": 256,
-    #     "rnn_num_layers": 1,
-    # }
-    # # Resolve class callables
-    # student_class: type[RNNModel] = resolve_callable("RNNModel")  # type: ignore
-
-    # # Resolve observation groups
-    # default_sets = ["student", "teacher"]
-    # obs_groups = resolve_obs_groups(obs, obs_groups, default_sets)
-
-    # # Initialize the policy
-    # student: RNNModel = student_class(obs, obs_groups, "student", 24, **cfg_student).to(
-    #     args_cli.device
-    # )
-    # loaded_dict = torch.load(resume_path, weights_only=False, map_location=args_cli.device)
-    # student.load_state_dict(loaded_dict["student_state_dict"], strict=True)
-   
-    # print("Model loaded successfully.")
 
     # export the trained policy to JIT and ONNX formats
     export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")

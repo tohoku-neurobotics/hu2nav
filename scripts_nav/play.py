@@ -18,9 +18,10 @@ parser.add_argument("--device", type=str, default="cuda:0", help="running device
 
 args = parser.parse_args()
 
-from policy_nav.on_policy_runner import OnPolicyRunner
+from policy_nav.on_policy_runner_lidar import OnPolicyRunner
 from environment.env_wrapper import MultiEnvManager
-from environment.env import CrowdSim
+# from environment.env import CrowdSim
+from environment.env_for_generalization import CrowdSim
 
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32 = True
@@ -30,7 +31,7 @@ torch.backends.cudnn.benchmark = False
 
 def main():
     device = torch.device(args.device)
-    experiment_name = 'crowd_navigation'
+    experiment_name = 'crowd_navigation_lidar'
     env = MultiEnvManager(seed=args.seed, num_envs=args.num_envs)
     env_eval = CrowdSim(eval=True, seed=args.seed)
     # specify directory for logging experiments
@@ -38,8 +39,8 @@ def main():
     log_root_path = os.path.abspath(log_root_path)
     print(f"[INFO] Logging experiment in directory: {log_root_path}")
     # specify directory for logging runs: {time-stamp}_{run_name}
-    run_time = "2026-06-13_12-10-54"
-    model_id = 2960
+    run_time = "2026-06-26_11-13-55"
+    model_id = 2580  
     checkpoint = "model_" + str(model_id) + '.pt' 
     eval_folder = "eval_" + str(model_id)
     log_dir = os.path.join(log_root_path, run_time, eval_folder)

@@ -13,7 +13,7 @@ def cal_laser(np.ndarray[np.float32_t, ndim=2] circles,
     cdef float PI = 3.141592654
     cdef float laser_resolution = 0.003490659
     cdef int num_scan = 1800
-    cdef int num_circle = 7
+    cdef int num_circle = 7   # 7 or 13
 
     cdef float x0 = robot_pose[0]
     cdef float y0 = robot_pose[1]

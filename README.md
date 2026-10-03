@@ -20,6 +20,7 @@ python setup.py install
 ```bash
 git git clone https://github.com/yuxiang-gao/PySocialForce.git
 cd PySocialForce
+pip install -e '.[test,plot]'
 # remove numpy>=1.19 from requirements.txt to avoid conflict
 pip install lark
 # run linting and tests
@@ -33,8 +34,8 @@ pytest tests/*.py
 
 ## g1 usd file and reference dataset
 - download reference trajectories for imitation learning and g1 usd file for isaacsim. put them into the corresponding folders as shown below
-- change motion_prim.py, `motion_data_dir = "/home/wei/humanoid_social_navigation/G1_locomotion_3/source/humanoid/humanoid/references"`
-- change unitree.py, `UNITREE_MODEL_DIR = "/home/wei/humanoid_social_navigation/G1_locomotion_3/source/humanoid/humanoid/robots/g1_usd"`
+- change motion_prim.py, `motion_data_dir = "/home/wei/humanoid_social_navigation/hierarchical_G1/source/humanoid/humanoid/references"`
+- change unitree.py, `UNITREE_MODEL_DIR = "/home/wei/humanoid_social_navigation/hierarchical_G1/source/humanoid/humanoid/robots/g1_usd"`
 
 ## train a two-stage locomotion policy
 - stage 1, train a teacher policy with fully known environments including terrain maps, `python scripts_loco/rsl_rl/train.py --headless --max_iterations 12000 --task VAIMP-v0`

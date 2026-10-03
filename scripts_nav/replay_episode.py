@@ -18,11 +18,12 @@ use_laser = True
 
 n_laser = 1800
 
-log_file = 'it_0_eval_3_success'
+log_file = 'it_0_eval_23_success'
 
-# specific_file_name = './log_env/eval_episodes-2026-02-06_17-18-08/' + log_file + '.npz'
-specific_file_name = './logs/run_xxx/crowd_navigation/2026-04-10_08-19-03/eval_1400_968/eval_episodes/' + log_file + '.npz'
+# specific_file_name = './logs/run_xxx/crowd_navigation/2026-06-13_12-10-54/eval_2880-978/eval_episodes/' + log_file + '.npz'
 
+# specific_file_name = './logs/run_xxx/crowd_navigation_lidar/2026-06-26_11-13-55/eval_2580-994/eval_episodes/' + log_file + '.npz'
+specific_file_name = './logs/run_xxx/crowd_navigation_lidar/2026-06-26_11-13-55/eval_2580_generalization/eval_episodes/it_0_eval_8_success.npz'
 
 log_env = np.load(specific_file_name)
 

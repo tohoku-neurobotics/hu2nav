@@ -185,7 +185,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # frozen walk and rotation students: rotation below 0.1 m/s linear velocity command, walk otherwise
     # load pre-trained teacher and student policy without terrain observation, 
-    # loco_path = "./logs/rsl_rl/vaimp_distill/2026-09-03_07-09-58_run_mask_1_0/model_14960.pt"   # run mask 1.0
     # TODO: the walk student trained on the GPU server with turning-aware imitation goes here
     loco_path = "./logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt"   # walk 1.0, original
 

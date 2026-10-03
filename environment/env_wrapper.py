@@ -23,7 +23,8 @@ class MultiEnvManager:
         # We only enable rendering for the first environment to save resources
         self.env_fns = [make_env(i + seed, render_mode) for i in range(num_envs)]
     
-        # AsyncVectorEnv runs each env in a separate CPU process
+        # AsyncVectorEnv runs each env in a separate CPU process, default
+        # SyncVectorEnv, option
         self.venv = gym.vector.AsyncVectorEnv(self.env_fns)
 
         # Expose the spaces to the Manager level

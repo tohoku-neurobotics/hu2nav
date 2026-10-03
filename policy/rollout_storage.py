@@ -36,10 +36,6 @@ class RolloutStorage:
             self.humanoid = None
             self.lidar = None
             self.goal_action = None
-            self.robot_state = None
-            self.obstacle_states = None
-            self.previous_robot_state = None
-            self.previous_obstacle_states = None
             self.actions = None
             self.rewards = None
             self.terminateds = None
@@ -51,8 +47,8 @@ class RolloutStorage:
         def clear(self):
             self.__init__()
 
-    def __init__(self, num_envs, num_transitions_per_env, num_obstacles,
-                       humanoid_shape, lidar_shape, goal_action_dim, robot_state_dim, obstacle_state_dim, num_actions, 
+    def __init__(self, num_envs, num_transitions_per_env,
+                       humanoid_shape, lidar_shape, goal_action_dim, num_actions, 
                        device="cpu"):
 
         self.device = device
@@ -60,18 +56,12 @@ class RolloutStorage:
         self.humanoid_shape = humanoid_shape   # default, 1 * 10 * 107
         self.lidar_shape = lidar_shape
         self.goal_action_dim = goal_action_dim
-        self.robot_state_dim = robot_state_dim
-        self.obstacle_state_dim = obstacle_state_dim
         self.num_actions = num_actions
 
         # Core
         self.humanoid = torch.zeros(num_transitions_per_env, num_envs, *humanoid_shape, device=self.device)
         self.lidar = torch.zeros(num_transitions_per_env, num_envs, *lidar_shape, device=self.device)
         self.goal_action = torch.zeros(num_transitions_per_env, num_envs, goal_action_dim, device=self.device)
-        self.robot_state = torch.zeros(num_transitions_per_env, num_envs, robot_state_dim, device=self.device)
-        self.obstacle_states = torch.zeros(num_transitions_per_env, num_envs, num_obstacles, obstacle_state_dim, device=self.device)
-        self.previous_robot_state = torch.zeros(num_transitions_per_env, num_envs, robot_state_dim, device=self.device)
-        self.previous_obstacle_states = torch.zeros(num_transitions_per_env, num_envs, num_obstacles, obstacle_state_dim, device=self.device)
         self.rewards = torch.zeros(num_transitions_per_env, num_envs, 1, device=self.device)
         self.actions = torch.zeros(num_transitions_per_env, num_envs, num_actions, device=self.device)
         self.terminateds = torch.zeros(num_transitions_per_env, num_envs, 1, device=self.device).byte()
@@ -99,10 +89,6 @@ class RolloutStorage:
         self.humanoid[self.step].copy_(transition.humanoid)
         self.lidar[self.step].copy_(transition.lidar)
         self.goal_action[self.step].copy_(transition.goal_action)
-        self.robot_state[self.step].copy_(transition.robot_state)
-        self.obstacle_states[self.step].copy_(transition.obstacle_states)
-        self.previous_robot_state[self.step].copy_(transition.previous_robot_state)
-        self.previous_obstacle_states[self.step].copy_(transition.previous_obstacle_states)
 
         self.actions[self.step].copy_(transition.actions)
         self.rewards[self.step].copy_(transition.rewards.view(-1, 1))
@@ -148,11 +134,6 @@ class RolloutStorage:
         humanoid = self.humanoid.flatten(0, 1)
         lidar = self.lidar.flatten(0, 1)
         goal_action = self.goal_action.flatten(0, 1)
-        robot_state = self.robot_state.flatten(0, 1)
-        obstacle_states = self.obstacle_states.flatten(0, 1)
-
-        previous_robot_state = self.previous_robot_state.flatten(0, 1)
-        previous_obstacle_states = self.previous_obstacle_states.flatten(0, 1)
 
         actions = self.actions.flatten(0, 1)
         values = self.values.flatten(0, 1)
@@ -172,10 +153,6 @@ class RolloutStorage:
                 humanoid_batch = humanoid[batch_idx]
                 lidar_batch = lidar[batch_idx]
                 goal_action_batch = goal_action[batch_idx]
-                robot_state_batch = robot_state[batch_idx]
-                obstacle_states_batch = obstacle_states[batch_idx]
-                previous_robot_state_batch = previous_robot_state[batch_idx]
-                previous_obstacle_states_batch = previous_obstacle_states[batch_idx]
 
                 actions_batch = actions[batch_idx]
                 target_values_batch = values[batch_idx]
@@ -184,7 +161,6 @@ class RolloutStorage:
                 advantages_batch = advantages[batch_idx]
                 old_mu_batch = old_mu[batch_idx]
                 old_sigma_batch = old_sigma[batch_idx]
-                yield humanoid_batch, lidar_batch, goal_action_batch, robot_state_batch, obstacle_states_batch, \
-                    previous_robot_state_batch, previous_obstacle_states_batch, \
+                yield humanoid_batch, lidar_batch, goal_action_batch, \
                     actions_batch, target_values_batch, advantages_batch, returns_batch, \
                        old_actions_log_prob_batch, old_mu_batch, old_sigma_batch

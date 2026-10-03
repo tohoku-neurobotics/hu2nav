@@ -229,17 +229,21 @@ class CrowdSim(gym.Env):
             scan_end[i, :] = np.array([self.scan_intersection[i, 1, 0], self.scan_intersection[i, 1, 1]])
             ### used for visualization
 
-        if isReset:
-            self.scan_current = np.clip(scans_raw, self.laser_min_range, self.laser_max_range)
-            for frame_idx in range(self.frame_stack - 1):
-                self.scan_last[frame_idx] = np.copy(self.scan_current)
-        else:
-            for frame_idx in range(self.frame_stack - 2):
-                self.scan_last[self.frame_stack - frame_idx - 2] = np.copy(self.scan_last[self.frame_stack - frame_idx - 3])
-            self.scan_last[0] = np.copy(self.scan_current) 
-            self.scan_current = np.clip(scans_raw, self.laser_min_range, self.laser_max_range) 
+        if self.frame_stack > 1:
+            if isReset:
+                self.scan_current = np.clip(scans_raw, self.laser_min_range, self.laser_max_range)
+                for frame_idx in range(self.frame_stack - 1):
+                    self.scan_last[frame_idx] = np.copy(self.scan_current)
+            else:
+                for frame_idx in range(self.frame_stack - 2):
+                    self.scan_last[self.frame_stack - frame_idx - 2] = np.copy(self.scan_last[self.frame_stack - frame_idx - 3])
+                self.scan_last[0] = np.copy(self.scan_current) 
+                self.scan_current = np.clip(scans_raw, self.laser_min_range, self.laser_max_range) 
 
-        lidar_obs = np.hstack((self.scan_current, self.scan_last.flatten()))
+            lidar_obs = np.hstack((self.scan_current, self.scan_last.flatten()))
+        else:
+            self.scan_current = np.clip(scans_raw, self.laser_min_range, self.laser_max_range) 
+            lidar_obs = self.scan_current
         self.lidar_obs = np.reshape(lidar_obs, (1, self.frame_stack, self.n_laser))
         self.lidar_obs[np.isnan(self.lidar_obs)] = self.laser_min_range
 
@@ -262,7 +266,7 @@ class CrowdSim(gym.Env):
 
     
     def get_ostacle_states(self):
-        obstacle_states = 100.0 * np.ones((self.human_num_max + self.static_obstacle_num_max, self.obstacle_dim), dtype=np.float32)
+        obstacle_states = -100.0 * np.ones((self.human_num_max + self.static_obstacle_num_max, self.obstacle_dim), dtype=np.float32)
         for i in range(self.human_num):
             obstacle_states[i] = np.array([self.humans[i].px, self.humans[i].py, self.humans[i].radius, 
                                            self.humans[i].vx, self.humans[i].vy], dtype=np.float32)
@@ -427,13 +431,11 @@ class CrowdSim(gym.Env):
 
         # px, py, gx, gy, linear velocity, angular velocity, orientation
         log_robot = np.array([self.robot.px, self.robot.py, self.robot.gx, self.robot.gy, action[0], action[1], self.robot.theta], dtype=np.float32)
-        # px, py, radius
-        log_obstacles = obstacle_states[:, :3]
         self.log_env['robot'][self.global_step % self.max_episode_step] = log_robot
-        self.log_env['obstacles'][self.global_step % self.max_episode_step] = log_obstacles
+        self.log_env['obstacles'][self.global_step % self.max_episode_step] = obstacle_states
         info['log_env'] = self.log_env
-        info['robot'] = np.array([self.robot.px, self.robot.py, self.robot.theta], dtype=np.float32)
         info['robot_v'] = np.array([actual_linear_v, actual_angular_v], dtype=np.float32)
+        info['robot'] = np.array([self.robot.px, self.robot.py, self.robot.theta], dtype=np.float32)
         
         return obs, reward, terminated, truncated, info
     
@@ -494,17 +496,16 @@ class CrowdSim(gym.Env):
 
         
         self.log_env = {'robot': -100.0 * np.ones((self.max_episode_step, 7), dtype=np.float32),
-                        'obstacles': -100.0 * np.ones((self.max_episode_step, self.human_num_max + self.static_obstacle_num_max, 3), 
+                        'obstacles': -100.0 * np.ones((self.max_episode_step, self.human_num_max + self.static_obstacle_num_max, 5), 
                                                       dtype=np.float32)}
         # px, py, gx, gy, linear velocity, angular velocity, orientation
         log_robot = np.array([self.robot.px, self.robot.py, self.robot.gx, self.robot.gy, 0.0, 0.0, self.robot.theta], dtype=np.float32)
-        # px, py, radius
-        log_obstacles = obstacle_states[:, :3]
+
         self.log_env['robot'][self.global_step] = log_robot
-        self.log_env['obstacles'][self.global_step] = log_obstacles
+        self.log_env['obstacles'][self.global_step] = obstacle_states
         info['log_env'] = self.log_env
-        info['robot'] = np.array([self.robot.px, self.robot.py, self.robot.theta], dtype=np.float32)
         info['robot_v'] = np.array([0.0, 0.0], dtype=np.float32)
+        info['robot'] = np.array([self.robot.px, self.robot.py, self.robot.theta], dtype=np.float32)
 
         return obs, info
 

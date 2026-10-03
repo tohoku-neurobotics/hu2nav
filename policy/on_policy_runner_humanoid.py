@@ -175,7 +175,7 @@ class OnPolicyRunnerHumanoid:
 
                 # Learning step
                 start = stop
-                self.alg.compute_returns(robot_state, obstacle_states)
+                self.alg.compute_returns(humanoid, robot_state, obstacle_states)
             
             success_rate_train = success_count / self.num_steps_per_env
             mean_value_loss, mean_surrogate_loss, mean_autoenc_loss = self.alg.update()

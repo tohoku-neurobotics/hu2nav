@@ -1,14 +1,14 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
+import numpy as np
 
 class EncoderLidar(nn.Module):
     def __init__(self, obs_shape, encoder_lidar_out_dim, hidden_dim=512):
         super(EncoderLidar, self).__init__()
         
         self.obs_shape = obs_shape
-        # Convolutional layers for lidar input
+
         self.conv1 = nn.Conv2d(1, 32, kernel_size=(2, 20), stride=(1, 10))
         self.pool1 = nn.MaxPool2d(kernel_size=(1, 5))
         
@@ -17,10 +17,22 @@ class EncoderLidar(nn.Module):
         
         # Flatten and dense layers after convolution
         self.flatten_size = self._get_flatten_size(obs_shape)
+
         self.out_feature = nn.Sequential(
             nn.Linear(self.flatten_size, hidden_dim), nn.ReLU(),
             nn.Linear(hidden_dim, encoder_lidar_out_dim)
             )
+
+        # self.flatten_size = np.prod(obs_shape)
+        # self.out_feature = nn.Sequential(
+        #     nn.Linear(self.flatten_size, 512),
+        #     nn.ELU(),
+        #     nn.Linear(512, 256),
+        #     nn.ELU(),
+        #     nn.Linear(256, 128),
+        #     nn.ELU(),
+        #     nn.Linear(128, encoder_lidar_out_dim)
+        # )
     
     def _get_flatten_size(self, obs_shape):
         # Function to determine the size after the convolution and pooling
@@ -44,3 +56,9 @@ class EncoderLidar(nn.Module):
             x = x.detach()
         
         return self.out_feature(x)
+
+        # lidar_input = lidar_input.view(lidar_input.size(0), self.flatten_size)
+        # x = self.out_feature(lidar_input)
+        # if detach:
+        #     x = x.detach()
+        # return x
