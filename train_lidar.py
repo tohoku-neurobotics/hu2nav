@@ -184,16 +184,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     teacher_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_distill")
    
     # *************** keep this checkpoint and do not remove ***********************
-    # TODO: the walk student trained on the GPU server with turning-aware imitation goes here
-    teacher_student_load_run = '2026-05-02_10-50-02'
-    teacher_student_load_checkpoint = 'model_11600.pt'  # walk original
+    # teacher_student_load_run = '2026-05-02_10-50-02'
+    # teacher_student_load_checkpoint = 'model_11600.pt'  # walk original
+    teacher_student_load_run = '2026-10-01_15-25-58_walk'  # walk with turning-aware imitation
+    teacher_student_load_checkpoint = 'model_14999.pt'
     # *************** keep this checkpoint and do not remove ***********************
     teacher_student_checkpoint = os.path.join(teacher_student_policy_root_path, teacher_student_load_run, teacher_student_load_checkpoint)
 
     rotation_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_rotation_distill")
-    # TODO: set after training VAIMP-Rotation-v0 and VAIMP-Rotation-Distill-v0
-    rotation_student_load_run = '2026-10-01_08-45-59_rotation_student_all_levels'
-    rotation_student_load_checkpoint = ''
+    rotation_student_load_run = '2026-10-02_21-57-36_rotation_student_flat'  # rotation with flat tiles
+    rotation_student_load_checkpoint = 'model_14999.pt'
     rotation_student_checkpoint = os.path.join(rotation_student_policy_root_path, rotation_student_load_run, rotation_student_load_checkpoint)
 
     loco = WalkRotationLocomotion(env_loco, env_cfg, agent_cfg, teacher_student_checkpoint, rotation_student_checkpoint, args_cli.device)

@@ -185,15 +185,13 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # frozen walk and rotation students: rotation below 0.1 m/s linear velocity command, walk otherwise
     # load pre-trained teacher and student policy without terrain observation, 
-    # TODO: the walk student trained on the GPU server with turning-aware imitation goes here
-    loco_path = "./logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt"   # walk 1.0, original
+    loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-25-58_walk/model_14999.pt"   # walk with turning-aware imitation
 
     # *************** keep this checkpoint and do not remove ***********************
     # loco_path = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt'
     # *************** keep this checkpoint and do not remove ***********************
 
-    # TODO: set after training VAIMP-Rotation-v0 and VAIMP-Rotation-Distill-v0
-    rotation_path = "./logs/rsl_rl/vaimp_rotation_distill/"
+    rotation_path = "./logs/rsl_rl/vaimp_rotation_distill/2026-10-02_21-57-36_rotation_student_flat/model_14999.pt"   # rotation with flat tiles
 
     loco = WalkRotationLocomotion(env_loco, env_cfg, agent_cfg, loco_path, rotation_path, args_cli.device)
     # the navigation policy sees the locomotion observation without the gait block

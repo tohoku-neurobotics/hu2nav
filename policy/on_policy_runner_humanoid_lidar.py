@@ -57,29 +57,22 @@ class OnPolicyRunnerHumanoid:
         self.env = env
         self.num_actions = self.env.action_space.shape[0]
         self.goal_action_dim = self.env.observation_space["goal_action"].shape[0]
-        self.robot_state_dim = self.env.observation_space["robot"].shape[0]
-        self.obstacle_state_dim = self.env.observation_space["obstacles"].shape[1]
         self.lidar_shape = self.env.observation_space["lidar"].shape
         self.humanoid_shape = humanoid_shape
 
         actor_critic = ActorCritic(self.humanoid_shape,
                                    self.lidar_shape, 
                                    self.goal_action_dim, 
-                                   self.robot_state_dim,
-                                   self.obstacle_state_dim, 
                                    self.num_actions).to(self.device)
         
         self.alg = PPO(actor_critic, device=self.device)
         self.num_steps_per_env = 128
         self.save_interval = 20  # how many iterations to save
-        self.num_obstacles = 7  # set it as env.py
 
         # init storage and model
         self.alg.init_storage(self.env.num_envs, self.num_steps_per_env,
                               self.humanoid_shape, self.lidar_shape,
                               self.goal_action_dim, 
-                              self.robot_state_dim, 
-                              self.obstacle_state_dim, 
                               self.num_actions)
 
         # Log
@@ -100,15 +93,10 @@ class OnPolicyRunnerHumanoid:
         humanoid = obs_dict['humanoid']
         lidar = obs_dict['lidar']
         goal_action = obs_dict['goal_action']
-        robot_state = obs_dict['robot']
-
-        previous_robot_state = obs_dict['robot']
 
         humanoid = torch.from_numpy(humanoid).to(self.device).float()
         lidar = torch.from_numpy(lidar).to(self.device).float()
         goal_action = torch.from_numpy(goal_action).to(self.device).float()
-        robot_state = torch.from_numpy(robot_state).to(self.device).float()
-        previous_robot_state = torch.from_numpy(previous_robot_state).to(self.device).float()
 
         self.alg.actor_critic.train() # switch to train mode (for dropout for example)
         
@@ -124,27 +112,18 @@ class OnPolicyRunnerHumanoid:
             # Rollout
             with torch.inference_mode():
                 for i in range(self.num_steps_per_env):
-                    actions = self.alg.act(humanoid, lidar, goal_action, robot_state, 
-                                           previous_robot_state)
+                    actions = self.alg.act(humanoid, lidar, goal_action)
 
                     obs_dict, rewards, terminateds, truncateds, infos = self.env.step(actions)
 
-                    previous_robot_state = robot_state.cpu().numpy()
                     humanoid = obs_dict['humanoid']
                     lidar = obs_dict['lidar']
                     goal_action = obs_dict['goal_action']
-                    robot_state = obs_dict['robot']
-
                     reset_mask = np.logical_or(terminateds, truncateds)
-                    reset_indexes = np.where(reset_mask)[0]
-                    if len(reset_indexes) > 0:
-                        previous_robot_state[reset_indexes] = robot_state[reset_indexes]
 
                     humanoid = torch.from_numpy(humanoid).to(self.device).float()
                     lidar = torch.from_numpy(lidar).to(self.device).float()
                     goal_action = torch.from_numpy(goal_action).to(self.device).float()
-                    robot_state = torch.from_numpy(robot_state).to(self.device).float()
-                    previous_robot_state = torch.from_numpy(previous_robot_state).to(self.device).float()
 
                     rewards = torch.from_numpy(rewards).to(self.device).float()
                     terminateds = torch.from_numpy(terminateds).to(self.device).float()
