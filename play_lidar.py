@@ -27,7 +27,7 @@ parser.add_argument("--num_envs", type=int, default=500, help="Number of environ
 parser.add_argument("--task", type=str, default="VAIMP-Nav-Rotation-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
-parser.add_argument("--nav_warm_start", action="store_true", default=True, help="Load pre-trained navigation policy as warm-start.")
+parser.add_argument("--nav_warm_start", action="store_true", default=False, help="Load pre-trained navigation policy as warm-start.")
 
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -214,7 +214,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-09-04_09-29-18_run_mask_1_0/model_3340"
     # NOTE: navigation policies trained with the walk-only locomotion policy take a different humanoid input
     # (full locomotion observation); use one trained by train_lidar.py with the walk and rotation students
-    nav_path_prefix = "./logs/nav/humanoid_lidar/2026-09-17_11-25-05_walk_original/model_3220"
+    # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-09-17_11-25-05_walk_original/model_3220"
+    nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-03_23-17-52/model_980"  # walk + rotation students
     # create runner
     runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), device=args_cli.device, seed=args_cli.seed)
 
@@ -227,7 +228,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print('[INFO] Loading re-trained navigation policy:', nav_path)
         runner_nav.load(nav_path)
     policy_nav = runner_nav.get_inference_policy(device=args_cli.device)
-    model_path = './logs/nav/humanoid_lidar/2026-09-04_09-29-18_run_mask_1_0/exported'
+    model_path = os.path.join(os.path.dirname(nav_path_prefix), 'exported')
     runner_nav.export_policy_to_onnx(model_path)
     runner_nav.export_policy_to_jit(model_path)
     # *********************** navigation ***********************
