@@ -215,7 +215,15 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # NOTE: navigation policies trained with the walk-only locomotion policy take a different humanoid input
     # (full locomotion observation); use one trained by train_lidar.py with the walk and rotation students
     # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-09-17_11-25-05_walk_original/model_3220"
-    nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-03_23-17-52/model_980"  # walk + rotation students
+    # model_2760, walk + rotation students, best, keep it (500 envs)
+    # success_rate_train:  0.946
+    # fall_rate_train:  0.002
+    # collision_rate_train:  0.048
+    # timeout_rate_train:  0.006
+    # out_area_rate_train:  0.0
+    # navigation time mean:  21.085835
+    # navigation time std:  3.9172789817611826
+    nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-03_23-17-52/model_2760"  # walk + rotation students
     # create runner
     runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), device=args_cli.device, seed=args_cli.seed)
 
