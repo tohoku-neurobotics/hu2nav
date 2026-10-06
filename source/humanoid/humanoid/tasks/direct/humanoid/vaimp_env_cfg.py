@@ -588,3 +588,22 @@ class VAIMPNavRotationDistillEnvCfg(VAIMPNavDistillEnvCfg):
         num_prims_delta = len(self.motion_prim_cfg.motion_data_filenames) - num_prims_before
         self.observation_space += num_prims_delta
         self.state_space += num_prims_delta
+
+
+@configclass
+class VAIMPNavRunDistillEnvCfg(VAIMPNavDistillEnvCfg):
+    """Navigation env for the frozen run student alone (it turns in place without feet collision, no rotation policy).
+
+    Motion primitive: 0 run_loop. The navigation loop sets commands through AIMPEnv.set_commands.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        # same number of primitives as the walk reference, so the observation sizes are unchanged
+        self.motion_prim_cfg.motion_data_filenames = {
+            "run_loop": "modified_run-hug.npz",
+        }
+        self.motion_prim_cfg.motion_data_vel = {
+            "run_loop": 1.0,
+        }
