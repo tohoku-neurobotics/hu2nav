@@ -24,6 +24,7 @@ parser.add_argument("--video_length", type=int, default=200, help="Length of the
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=500, help="Number of environments to simulate.")
 # VAIMP-Nav-Distill-v0
+# VAIMP-Nav-Rotation-Distill-v0: walk + rotation students; VAIMP-Nav-Run-Distill-v0: run student alone
 parser.add_argument("--task", type=str, default="VAIMP-Nav-Rotation-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
@@ -186,15 +187,19 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # frozen walk and rotation students: rotation below 0.1 m/s linear velocity command, walk otherwise
     # load pre-trained teacher and student policy without terrain observation, 
     # loco_path = "./logs/rsl_rl/vaimp_distill/2026-09-03_07-09-58_run_mask_1_0/model_14960.pt"   # run mask 1.0
-    # TODO: the walk student trained on the GPU server with turning-aware imitation goes here
-    loco_path = "./logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt"   # walk 1.0, original
+    loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-25-58_walk/model_14999.pt"   # walk with turning-aware imitation
 
     # *************** keep this checkpoint and do not remove ***********************
     # loco_path = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt'
     # *************** keep this checkpoint and do not remove ***********************
 
-    # TODO: set after training VAIMP-Rotation-v0 and VAIMP-Rotation-Distill-v0
-    rotation_path = "./logs/rsl_rl/vaimp_rotation_distill/"
+    rotation_path = "./logs/rsl_rl/vaimp_rotation_distill/2026-10-02_21-57-36_rotation_student_flat/model_14999.pt"   # rotation with flat tiles
+
+    # run gait: the frozen run student alone, it turns in place without feet collision
+    run_gait = "Run" in args_cli.task
+    if run_gait:
+        loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
+        rotation_path = None
 
     loco = WalkRotationLocomotion(env_loco, env_cfg, agent_cfg, loco_path, rotation_path, args_cli.device)
 
@@ -206,6 +211,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # *********************** navigation ***********************
     env_nav = MultiEnvManager(seed=args_cli.seed, num_envs=args_cli.num_envs)
     nav_path_prefix = "./logs/nav/humanoid_lidar/dwa/"
+    # trajectories per locomotion setup, e.g. dwa/run_student_log_trajectories.npz
+    nav_path_prefix += "run_student_" if run_gait else "walk_rotation_students_"
     # create runner
     runner_nav = DWA(env_nav)  
     # *********************** navigation ***********************

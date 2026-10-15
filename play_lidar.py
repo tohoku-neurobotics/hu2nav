@@ -23,7 +23,7 @@ parser.add_argument("--video", action="store_true", default=False, help="Record 
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=500, help="Number of environments to simulate.")
-# VAIMP-Nav-Distill-v0
+# VAIMP-Nav-Rotation-Distill-v0: walk + rotation students; VAIMP-Nav-Run-Distill-v0: run student alone
 parser.add_argument("--task", type=str, default="VAIMP-Nav-Rotation-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
@@ -193,6 +193,12 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     rotation_path = "./logs/rsl_rl/vaimp_rotation_distill/2026-10-02_21-57-36_rotation_student_flat/model_14999.pt"   # rotation with flat tiles
 
+    # run gait: the frozen run student alone, it turns in place without feet collision
+    run_gait = "Run" in args_cli.task
+    if run_gait:
+        loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
+        rotation_path = None
+
     loco = WalkRotationLocomotion(env_loco, env_cfg, agent_cfg, loco_path, rotation_path, args_cli.device)
     # the navigation policy sees the locomotion observation without the gait block
     humanoid_shape = (loco.humanoid_obs_dim,)
@@ -233,6 +239,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # navigation time mean:  21.543514
     # navigation time std:  4.141631708671992
     nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-03_23-17-52/model_2460"  # walk + rotation students
+    if run_gait:
+        # model_4480, run student alone, best, keep it, final deployment (500 envs, best of all 301 checkpoints)
+        # success_rate_train:  0.986
+        # fall_rate_train:  0.0
+        # collision_rate_train:  0.014
+        # timeout_rate_train:  0.0
+        # out_area_rate_train:  0.0
+        # navigation time mean:  19.607708
+        # navigation time std:  3.812114470943622
+        nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-06_11-19-46/model_4480"  # run student alone
     # create runner
     runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), device=args_cli.device, seed=args_cli.seed)
 
@@ -240,14 +256,17 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-06-26_11-13-55/model_2580.pt"
         print('[INFO] Loading pre-trained navigation policy:', nav_warm_start_path)
         runner_nav.load_warm_start(nav_warm_start_path)
+        # trajectories of the untrained (crowd-sim pre-trained) policy go next to it, not to the re-trained run
+        nav_path_prefix = os.path.splitext(nav_warm_start_path)[0] + ("_with_run_student" if run_gait else "_with_walk_rotation_students")
     else:
-        nav_path = nav_path_prefix + ".pt"  # current best 
+        nav_path = nav_path_prefix + ".pt"  # current best
         print('[INFO] Loading re-trained navigation policy:', nav_path)
         runner_nav.load(nav_path)
     policy_nav = runner_nav.get_inference_policy(device=args_cli.device)
-    model_path = os.path.join(os.path.dirname(nav_path_prefix), 'exported')
-    runner_nav.export_policy_to_onnx(model_path)
-    runner_nav.export_policy_to_jit(model_path)
+    if not args_cli.nav_warm_start:  # export only re-trained policies
+        model_path = os.path.join(os.path.dirname(nav_path_prefix), 'exported')
+        runner_nav.export_policy_to_onnx(model_path)
+        runner_nav.export_policy_to_jit(model_path)
     # *********************** navigation ***********************
 
     # save trajectories, including obstacle position and radius, robot 3D pose, robot proprioceptive observations
