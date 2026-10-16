@@ -4,6 +4,14 @@ Below ROTATION_LINEAR_VEL_THRESHOLD the rotation (turn-in-place) student is in c
 because rotating in place with the walk student causes feet self-collision on hardware; otherwise the walk student.
 Without a rotation student (e.g. the run student in VAIMP-Nav-Run-Distill-v0, which turns in place safely),
 the single student handles all commands.
+
+Smooth switching (default): the students were trained separately and never took over each other's gait, so a plain
+switch makes the robot shake and sometimes fall. Measured on flat ground (64 robots, 0.4 m/s walking, 0.6 rad/s
+turning), it reduces resets from 45 to 11 and the action rate after rotation -> walk from 0.65 to 0.38 (walk alone 0.21):
+  - walk -> rotation: the walk student first stands the robot still for STAND_STEPS_BEFORE_ROTATION navigation
+    steps (the rotation student cannot stop a walking robot), then the rotation student starts fresh from standing;
+  - rotation -> walk: the walk student keeps its recurrent state (it runs on every step anyway) and the reference
+    frequency restarts at 0 instead of the low cadence the rotation student leaves behind.
 """
 import os
 
@@ -18,6 +26,8 @@ WALK_PRIM_ID = 0
 TURN_LEFT_PRIM_ID = 1
 TURN_RIGHT_PRIM_ID = 2
 HIDDEN_SIZE = 256
+# navigation steps (0.2 s) the walk student stands before the rotation student takes over
+STAND_STEPS_BEFORE_ROTATION = 3
 
 
 def select_gait(commands_nav):
@@ -37,10 +47,16 @@ class WalkRotationLocomotion:
     the navigation policy sees the locomotion observation without the gait block (same size for both).
     """
 
-    def __init__(self, env_loco, env_cfg, agent_cfg, walk_checkpoint: str, rotation_checkpoint: str | None, device):
-        """walk_checkpoint: the main student (walk, or run when rotation_checkpoint is None)."""
+    def __init__(self, env_loco, env_cfg, agent_cfg, walk_checkpoint: str, rotation_checkpoint: str | None, device,
+                 smooth_switching: bool = True):
+        """walk_checkpoint: the main student (walk, or run when rotation_checkpoint is None).
+
+        smooth_switching=False restores the plain switch (used to train and evaluate the navigation policies up to
+        walk + rotation model_2460).
+        """
         self.env = env_loco
         self.with_rotation = rotation_checkpoint is not None
+        self.smooth_switching = smooth_switching
         self.device = device
         self.num_envs = env_loco.num_envs
         num_motion_prims = env_loco.unwrapped.motion_prim.num_motion_prims
@@ -68,6 +84,9 @@ class WalkRotationLocomotion:
         self.use_rotation = torch.full((self.num_envs,), self.with_rotation, dtype=torch.bool, device=device)
         self.prim_ids = torch.full((self.num_envs,), self.idle_prim_id, dtype=torch.long, device=device)
         self.commands_loco = torch.zeros(self.num_envs, 3, device=device)
+        # rotation wanted by the last navigation command, and the remaining standing steps before rotating
+        self.wants_rotation = self.use_rotation.clone()
+        self.stand_steps = torch.zeros(self.num_envs, dtype=torch.long, device=device)
 
     @property
     def idle_prim_id(self):
@@ -83,6 +102,8 @@ class WalkRotationLocomotion:
         """Standing still with fresh recurrent states; returns the observations."""
         self.reset_students()
         self.use_rotation[:] = self.with_rotation
+        self.wants_rotation[:] = self.with_rotation
+        self.stand_steps[:] = 0
         self.prim_ids[:] = self.idle_prim_id
         self.commands_loco[:] = 0.0
         self.env.unwrapped.set_commands(self.commands_loco, self.prim_ids)
@@ -96,10 +117,28 @@ class WalkRotationLocomotion:
             self.env.unwrapped.set_commands(self.commands_loco, self.prim_ids)
             return self.env.get_observations().to(self.device)
         use_rotation_prev = self.use_rotation
-        self.commands_loco, self.use_rotation, self.prim_ids = select_gait(commands_nav)
-        # a student taking over starts from a fresh recurrent state
-        self.policy_walk.reset(use_rotation_prev & ~self.use_rotation)
+        self.commands_loco, wants_rotation, self.prim_ids = select_gait(commands_nav)
+        self.use_rotation = wants_rotation
+        if not self.smooth_switching:
+            # a student taking over starts from a fresh recurrent state
+            self.policy_walk.reset(use_rotation_prev & ~self.use_rotation)
+            self.policy_rotation.reset(~use_rotation_prev & self.use_rotation)
+            self.env.unwrapped.set_commands(self.commands_loco, self.prim_ids)
+            return self.env.get_observations().to(self.device)
+
+        # walk -> rotation: the walk student stands the robot still first
+        self.stand_steps[wants_rotation & ~self.wants_rotation & ~use_rotation_prev] = STAND_STEPS_BEFORE_ROTATION
+        self.stand_steps[~wants_rotation] = 0
+        standing = self.stand_steps > 0
+        self.stand_steps[standing] -= 1
+        self.wants_rotation = wants_rotation
+        self.use_rotation = wants_rotation & ~standing
+        self.commands_loco[standing] = 0.0
+        self.prim_ids[standing] = WALK_PRIM_ID
+        # the rotation student starts fresh from standing; the walk student keeps its state, at the default cadence
         self.policy_rotation.reset(~use_rotation_prev & self.use_rotation)
+        to_walk = use_rotation_prev & ~self.use_rotation
+        self.env.unwrapped.motion_prim.motion_prim_frequency[to_walk] = 0.0
         self.env.unwrapped.set_commands(self.commands_loco, self.prim_ids)
         return self.env.get_observations().to(self.device)
 
@@ -115,6 +154,7 @@ class WalkRotationLocomotion:
         if not torch.any(dones_step):
             return obs
         self.reset_students(dones_step)
+        self.stand_steps[dones_step] = 0
         self.commands_loco[dones_since_command, :] = 0.0
         self.env.unwrapped.set_commands(self.commands_loco, self.prim_ids)
         return self.env.get_observations().to(self.device)
