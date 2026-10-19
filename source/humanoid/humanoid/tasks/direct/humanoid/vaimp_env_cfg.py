@@ -607,3 +607,50 @@ class VAIMPNavRunDistillEnvCfg(VAIMPNavDistillEnvCfg):
         self.motion_prim_cfg.motion_data_vel = {
             "run_loop": 1.0,
         }
+
+
+def configure_walk_wide(cfg):
+    """Single walking gait that also turns in place, like the run student (no separate rotation policy).
+
+    The reference is the walkslow_loop made left/right symmetric with a wider stance (hip roll +-6 deg compensated at
+    the ankle roll, toe-out +-3 deg): lateral feet gap 0.32-0.36 m instead of 0.10-0.20 m, as in the run reference.
+    Feet closer than feet_min_distance are penalized, and a share of the commands are turns in place (zero forward
+    velocity).
+    """
+    cfg.motion_prim_cfg.motion_data_filenames = {
+        "walk_wide": "resampled_walkslow_loop_wide.npz",
+    }
+    cfg.motion_prim_cfg.motion_data_vel = {
+        "walk_wide": 1.0,
+    }
+    cfg.feet_min_distance = 0.25
+    cfg.feet_min_distance_reward_scale = -50.0
+    cfg.commands.turn_in_place_envs_prob = 0.2
+
+
+@configclass
+class VAIMPWalkWideEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide(self)
+
+
+@configclass
+class VAIMPWalkWideDistillEnvCfg(VAIMPDistillEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide(self)
+
+
+@configclass
+class VAIMPWalkWideEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide(self)
+
+
+@configclass
+class VAIMPWalkWideDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide(self)

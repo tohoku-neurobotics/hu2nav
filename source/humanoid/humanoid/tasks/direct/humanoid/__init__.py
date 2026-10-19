@@ -198,6 +198,47 @@ gym.register(
     },
 )
 
+# Single wide-stance walking gait that also turns in place (no rotation policy), teacher and student
+gym.register(
+    id="VAIMP-WalkWide-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWidePPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkWide-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWidePPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkWide-Distill-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1WalkWideDistillationRunnerRecurrentCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkWide-Distill-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideDistillEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1WalkWideDistillationRunnerRecurrentCfg",
+    },
+)
+
 # Navigation with the frozen walk and rotation students sharing one env
 gym.register(
     id="VAIMP-Nav-Rotation-Distill-v0",

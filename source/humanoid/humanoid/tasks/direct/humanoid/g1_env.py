@@ -416,6 +416,8 @@ class G1Env(DirectRLEnv):
         self.commands[env_ids, 0] = rand.uniform_(*self.cfg.commands.lin_vel_x_ranges)
         self.commands[env_ids, 1] = rand.uniform_(*self.cfg.commands.lin_vel_y_ranges)
         self.commands[env_ids, 2] = rand.uniform_(*self.cfg.commands.ang_vel_z_ranges)
+        turn_in_place = rand.uniform_(0.0, 1.0) < getattr(self.cfg.commands, "turn_in_place_envs_prob", 0.0)
+        self.commands[env_ids, 0] *= ~turn_in_place
 
         # Sample heading tracking and standing still environments
         self.standing_still_envs[env_ids] = rand.uniform_(0.0, 1.0) <= self.cfg.commands.standing_still_envs_prob

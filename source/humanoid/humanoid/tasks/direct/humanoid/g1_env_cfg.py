@@ -111,6 +111,9 @@ class CommandsCfg:
     sample_standing_still_envs = True
     standing_still_envs_prob = 0.02
 
+    # probability of a zero forward velocity command (turning in place with the sampled yaw command)
+    turn_in_place_envs_prob = 0.0
+
     # randomly sample envs to be given heading tracking commands instead of constant angular velocity
     sample_heading_tracking_envs = True
     heading_tracking_envs_prob = 1.0
