@@ -80,6 +80,11 @@ class AIMPEnv(G1Env):
                 relax[matched] = value
             self.imitation_turn_relax = relax
 
+        # steps of the current episode, and of those the steps with a nonzero linear velocity command (see
+        # curriculum_by_walking_time)
+        self.episode_steps = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.walking_steps = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+
     def _setup_scene(self):
         return super()._setup_scene()
 
@@ -97,6 +102,8 @@ class AIMPEnv(G1Env):
 
         # Reset and update log
         super()._reset_idx(env_ids)
+        self.episode_steps[env_ids] = 0.0
+        self.walking_steps[env_ids] = 0.0
 
     def _get_observations(self):
         observations = super()._get_observations()
@@ -123,6 +130,9 @@ class AIMPEnv(G1Env):
         return observations
 
     def _get_rewards(self):
+        self.episode_steps += 1.0
+        self.walking_steps += torch.norm(self.commands[:, :2], dim=1) > 0.0
+
         # imitation error, default, 2026-04-29_17-06-04
         imitation_error = torch.abs(self.motion_prim.motion_prims - self.robot.data.joint_pos[:, self.actuated_joint_ids])
         if self.imitation_turn_relax is not None:
@@ -366,6 +376,8 @@ class AIMPEnv(G1Env):
         self.apply_motionless_commands()
 
     def apply_curriculum(self, env_ids: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.cfg.curriculum_by_walking_time:
+            return self.apply_walking_time_curriculum(env_ids)
         if not self.cfg.curriculum_by_yaw_tracking:
             return super().apply_curriculum(env_ids)
 
@@ -378,6 +390,20 @@ class AIMPEnv(G1Env):
         # robots that stayed up and tracked the yaw rate progress to harder terrains, fallen ones go back
         move_up = ~fell & (elapsed > 0) & (tracking > 0.8)
         move_down = (fell | ((elapsed > 0) & (tracking < 0.5))) & ~move_up
+
+        self.terrain.update_env_origins(env_ids, move_up, move_down)
+        return torch.mean(self.terrain.terrain_levels.float()), torch.max(self.terrain.terrain_levels.float())
+
+    def apply_walking_time_curriculum(self, env_ids: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
+        """Walked-distance curriculum with both thresholds scaled by the share of the episode with a nonzero linear
+        velocity command, so that time spent turning in place (or standing) does not hold robots back."""
+        distance = torch.norm(self.robot.data.root_pos_w[env_ids, :2] - self.terrain.env_origins[env_ids, :2], dim=1)
+        walking = self.walking_steps[env_ids] / torch.clamp(self.episode_steps[env_ids], min=1.0)
+        walking = torch.clamp(walking, min=self.cfg.curriculum_min_walking_fraction)
+
+        move_up = distance > self.terrain.cfg.terrain_generator.size[0] / 2 * walking
+        move_down = distance < torch.norm(self.commands[env_ids, :2], dim=1) * self.max_episode_length_s * 0.5 * walking
+        move_down *= ~move_up
 
         self.terrain.update_env_origins(env_ids, move_up, move_down)
         return torch.mean(self.terrain.terrain_levels.float()), torch.max(self.terrain.terrain_levels.float())

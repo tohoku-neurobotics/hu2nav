@@ -150,6 +150,10 @@ class AIMPEnvCfg(G1FlatEnvCfg):
     feet_min_distance_reward_scale = 0.0
     # Terrain curriculum by yaw tracking and survival instead of walked distance (for turning in place)
     curriculum_by_yaw_tracking = False
+    # Walked-distance curriculum with the thresholds scaled by the share of the episode with a nonzero linear velocity
+    # command (at least curriculum_min_walking_fraction), for command mixes with turning in place
+    curriculum_by_walking_time = False
+    curriculum_min_walking_fraction = 0.5
     # Spawn anywhere within +-spawn_xy_range (m) of each terrain tile's center instead of on its central
     # platform, e.g. on slopes and box edges, at the highest terrain point within spawn_footprint_radius (m)
     spawn_across_terrain = False
