@@ -1,7 +1,9 @@
-"""Sim2sim: run a VAIMP locomotion student (e.g. the rotation student) in MuJoCo with Unitree's G1 23-DoF model.
+"""Sim2sim: run a VAIMP locomotion student (e.g. the rotation student) or teacher in MuJoCo with Unitree's G1 23-DoF model.
 
 Replicates the Isaac Lab pipeline of AIMPEnv: 50 Hz policy (sim dt 0.005 s, decimation 4), PD control on
-reference + offsets, the student observation layout and the MotionPrim reference manager.
+reference + offsets, the student observation layout and the MotionPrim reference manager. Teachers (exported with
+export_sim2sim.py --teacher) also observe the base linear velocity and the height scan, which on the flat MuJoCo floor
+is the torso height - 0.5 for every ray.
 
 The Isaac-side settings (joint order, default pose, gains, motion primitive files) are read from the
 sim2sim_config.json written by an Isaac export, and optionally checked against its isaac_trace.npz.
@@ -59,6 +61,28 @@ class Student(torch.nn.Module):
         return self.mlp(out[0, 0])
 
 
+class Teacher(torch.nn.Module):
+    """rsl-rl MLP actor (ELU), deterministic action mean."""
+
+    def __init__(self, state_dict):
+        super().__init__()
+        layers, i = [], 0
+        while f"mlp.{i}.weight" in state_dict:
+            w = state_dict[f"mlp.{i}.weight"]
+            lin = torch.nn.Linear(w.shape[1], w.shape[0])
+            lin.load_state_dict({"weight": w, "bias": state_dict[f"mlp.{i}.bias"]})
+            layers += [lin, torch.nn.ELU()]
+            i += 2
+        self.mlp = torch.nn.Sequential(*layers[:-1])
+
+    def reset(self):
+        pass
+
+    @torch.no_grad()
+    def forward(self, obs):
+        return self.mlp(obs)
+
+
 def quat_rotate_inverse(q_wxyz, v):
     w, x, y, z = q_wxyz
     r = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
@@ -99,6 +123,7 @@ class Sim2Sim:
         self.left_bodies = {i for i in range(self.model.nbody) if self.model.body(i).name.startswith("left_") and "hip" not in self.model.body(i).name}
         self.right_bodies = {i for i in range(self.model.nbody) if self.model.body(i).name.startswith("right_") and "hip" not in self.model.body(i).name}
         self.foot_ids = [self.model.body(LEFT_FOOT).id, self.model.body(RIGHT_FOOT).id]
+        self.torso_id = self.model.body("torso_link").id
 
         # motion primitives, as configured by the Isaac task
         mp_cfg = MotionPrimCfg()
@@ -110,7 +135,7 @@ class Sim2Sim:
         self.num_prims = self.mp.num_motion_prims
 
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-        self.policy = Student(ckpt["student_state_dict"])
+        self.policy = Student(ckpt["student_state_dict"]) if "student_state_dict" in ckpt else Teacher(ckpt["actor_state_dict"])
         self.actions = np.zeros(1 + self.num_joints)
         self.commands = np.zeros(3 + self.num_prims + 1)
 
@@ -151,9 +176,14 @@ class Sim2Sim:
         phase = mp.motion_prim_phase[0].item()
         lo, hi = mp.cfg.frequency_idx_range
         freq = 2.0 * (mp.motion_prim_frequency[0].item() - lo) / (hi - lo) - 1.0
-        obs = np.concatenate([ang_vel * 0.2, gravity, q - self.default_pos, qd * 0.05, self.commands, self.actions,
-                              deviation, [np.sin(phase), np.cos(phase)], [freq]])
-        return torch.tensor(obs, dtype=torch.float)
+        obs = [ang_vel * 0.2, gravity, q - self.default_pos, qd * 0.05, self.commands, self.actions,
+               deviation, [np.sin(phase), np.cos(phase)], [freq]]
+        if self.conf.get("use_base_lin_vel_obs"):  # free joint linear velocity is in the world frame
+            obs.insert(0, quat_rotate_inverse(d.qpos[3:7], d.qvel[0:3]))
+        if self.conf.get("height_scan_rays"):  # flat floor at z = 0
+            scan = np.clip(d.xpos[self.torso_id, 2] - 0.5, -1.0, 1.0)
+            obs.append(np.full(self.conf["height_scan_rays"], scan))
+        return torch.tensor(np.concatenate(obs), dtype=torch.float)
 
     def step(self, actions):
         """One policy step: advance the reference, then decimation PD-controlled physics steps."""
@@ -174,6 +204,20 @@ class Sim2Sim:
             if (b1 in self.left_bodies and b2 in self.right_bodies) or (b2 in self.left_bodies and b1 in self.right_bodies):
                 return True
         return False
+
+
+# (seconds, vx, wz) of --script, as in rsl_rl/play_gaits.py: stand, walk, walk and turn, turn in place both ways,
+# faster, stop
+SCRIPT = [(2.0, 0.0, 0.0), (4.0, 0.5, 0.0), (4.0, 0.5, 0.5), (4.0, 0.0, 0.6), (4.0, 0.0, -0.6), (4.0, 1.0, 0.0),
+          (4.0, 0.3, -0.5), (2.0, 0.0, 0.0)]
+
+
+def script_command(t):
+    for duration, vx, wz in SCRIPT:
+        if t < duration:
+            return vx, wz
+        t -= duration
+    return 0.0, 0.0
 
 
 def check_trace(sim, trace_path):
@@ -205,7 +249,10 @@ def main():
     parser.add_argument("--video", default=None)
     parser.add_argument("--viewer", action="store_true", help="interactive MuJoCo viewer")
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--script", action="store_true", help="scripted command sequence (SCRIPT) at 5 Hz instead of --vx/--wz")
     args = parser.parse_args()
+    if args.script:
+        args.duration = sum(d for d, _, _ in SCRIPT)
 
     sim = Sim2Sim(args)
     if args.trace:
@@ -225,6 +272,9 @@ def main():
     warmup = 50
     wz_log, drift_log, vel_log, feet_dist, contact_steps, fell_at = [], [], [], [], 0, None
     for t in range(steps):
+        if args.script and t % 10 == 0:
+            vx, wz = script_command(t * sim.conf["sim_dt"] * sim.decimation)
+            sim.set_commands(vx, 0.0, wz, sim.prim_id(wz))
         obs = sim.observe()
         sim.step(sim.policy(obs))
         d = sim.data
@@ -247,7 +297,8 @@ def main():
                 break
             viewer.sync()
         if not args.quiet and t % 50 == 0:
-            print(f"t={t * 0.02:5.1f}s z={d.qpos[2]:.3f} wz={d.qvel[5]:+.3f} phase={sim.mp.motion_prim_phase[0]:.2f} freq={sim.mp.motion_prim_frequency[0]:+.2f}")
+            print(f"t={t * 0.02:5.1f}s cmd=({sim.commands[0]:.2f}, {sim.commands[2]:+.2f}) "
+                  f"v=({quat_rotate_inverse(d.qpos[3:7], d.qvel[:3])[0]:+.2f}, {d.qvel[5]:+.2f}) z={d.qpos[2]:.3f} phase={sim.mp.motion_prim_phase[0]:.2f} freq={sim.mp.motion_prim_frequency[0]:+.2f}")
 
     feet_dist = np.array(feet_dist) if feet_dist else np.array([np.nan])
     result = dict(cmd_vx=args.vx, cmd_wz=args.wz, fell_at_s=fell_at,
