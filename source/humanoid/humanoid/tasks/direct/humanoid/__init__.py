@@ -209,6 +209,17 @@ gym.register(
     },
 )
 
+# wide walk teacher with left/right symmetry augmentation and mirror loss (agents/aimp_symmetry.py)
+gym.register(
+    id="VAIMP-WalkWide-Sym-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWideSymPPORunnerCfg",
+    },
+)
+
 gym.register(
     id="VAIMP-WalkWide-Play-v0",
     entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
