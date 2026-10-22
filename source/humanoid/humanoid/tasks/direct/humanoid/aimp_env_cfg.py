@@ -148,29 +148,16 @@ class AIMPEnvCfg(G1FlatEnvCfg):
     # Keep the feet apart: penalty on the horizontal ankle distance below feet_min_distance (m)
     feet_min_distance = 0.2
     feet_min_distance_reward_scale = 0.0
-    # Terrain curriculum by yaw tracking and survival instead of walked distance (for turning in place)
-    curriculum_by_yaw_tracking = False
     # Walked-distance curriculum with the thresholds scaled by the share of the episode with a nonzero linear velocity
     # command (at least curriculum_min_walking_fraction), for command mixes with turning in place
     curriculum_by_walking_time = False
     curriculum_min_walking_fraction = 0.5
-    # Spawn anywhere within +-spawn_xy_range (m) of each terrain tile's center instead of on its central
-    # platform, e.g. on slopes and box edges, at the highest terrain point within spawn_footprint_radius (m)
-    spawn_across_terrain = False
-    spawn_xy_range = 3.0
-    spawn_footprint_radius = 0.2
-    spawn_clearance = 0.02
-    spawn_points_per_tile = 200
     # Turning-aware imitation: straight-line references (walk, run) leave turning to the yaw rate reward, and
     # turning needs some joints to leave the reference. Their imitation error is scaled by
     # 1 - relax * min(|wz command| / imitation_turn_relax_full_wz, 1). {joint name regex: relax in [0, 1]};
     # empty: plain imitation of all joints
     imitation_turn_relax: dict = {}
     imitation_turn_relax_full_wz = 0.5  # rad/s
-
-    # Choose motion primitive 0 for yaw commands >= 0 and 1 otherwise instead of at random
-    # (turning in place: primitive 0 turns left, 1 turns right)
-    motion_prim_by_yaw_sign = False
 
     # x-axis linear velocity command limits (m/s)
     scaled_lin_vel_x_command_limits = [0.0, 1.0]

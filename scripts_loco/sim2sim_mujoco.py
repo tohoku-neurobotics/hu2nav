@@ -1,4 +1,4 @@
-"""Sim2sim: run a VAIMP locomotion student (e.g. the rotation student) or teacher in MuJoCo with Unitree's G1 23-DoF model.
+"""Sim2sim: run a VAIMP locomotion student (e.g. the wide walk student) or teacher in MuJoCo with Unitree's G1 23-DoF model.
 
 Replicates the Isaac Lab pipeline of AIMPEnv: 50 Hz policy (sim dt 0.005 s, decimation 4), PD control on
 reference + offsets, the student observation layout and the MotionPrim reference manager. Teachers (exported with
@@ -9,8 +9,8 @@ The Isaac-side settings (joint order, default pose, gains, motion primitive file
 sim2sim_config.json written by an Isaac export, and optionally checked against its isaac_trace.npz.
 
 Example:
-    python scripts_loco/sim2sim_mujoco.py --checkpoint logs/rsl_rl/vaimp_rotation_distill/<run>/model_14999.pt \
-        --config logs/sim2sim/rotation_student/sim2sim_config.json --wz 0.6 --video out.mp4
+    python scripts_loco/sim2sim_mujoco.py --checkpoint logs/rsl_rl/vaimp_walk_wide_distill/<run>/model_14999.pt \
+        --config logs/sim2sim/<export>/sim2sim_config.json --wz 0.6 --video out.mp4
 """
 import argparse
 import json
@@ -151,10 +151,6 @@ class Sim2Sim:
         self.mp.reset(torch.tensor([0]))
         self.targets = self.default_pos.copy()
 
-    def prim_id(self, wz):
-        """Rotation task: turn left / right reference by the yaw sign; walk and run have a single reference."""
-        return int(wz < 0) if self.num_prims == 2 else 0
-
     def set_commands(self, vx, vy, wz, prim_id):
         """Same as AIMPEnv.set_commands / apply_motionless_commands."""
         c = self.commands
@@ -228,7 +224,7 @@ def check_trace(sim, trace_path):
     act = np.stack([sim.policy(torch.tensor(o, dtype=torch.float)).numpy() for o in tr["obs"]])
     print(f"[CHECK] student actions vs Isaac: max abs diff {np.abs(act - tr['actions']).max():.2e}")
     sim.reset()
-    sim.set_commands(sim.args.vx, 0.0, sim.args.wz, sim.prim_id(sim.args.wz))
+    sim.set_commands(sim.args.vx, 0.0, sim.args.wz, 0)
     obs0 = sim.observe().numpy()
     diff = np.abs(obs0 - tr["obs"][0])
     print(f"[CHECK] initial obs vs Isaac: max abs diff {diff.max():.3f} at index {diff.argmax()}")
@@ -258,7 +254,7 @@ def main():
     if args.trace:
         check_trace(sim, args.trace)
     sim.reset()
-    sim.set_commands(args.vx, 0.0, args.wz, sim.prim_id(args.wz))
+    sim.set_commands(args.vx, 0.0, args.wz, 0)
 
     renderer, frames, viewer = None, [], None
     if args.video:
@@ -274,7 +270,7 @@ def main():
     for t in range(steps):
         if args.script and t % 10 == 0:
             vx, wz = script_command(t * sim.conf["sim_dt"] * sim.decimation)
-            sim.set_commands(vx, 0.0, wz, sim.prim_id(wz))
+            sim.set_commands(vx, 0.0, wz, 0)
         obs = sim.observe()
         sim.step(sim.policy(obs))
         d = sim.data

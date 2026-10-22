@@ -152,11 +152,6 @@ class VAIMPPPORunnerCfg(RslRlOnPolicyRunnerCfg):
 
 
 @configclass
-class VAIMPRotationPPORunnerCfg(VAIMPPPORunnerCfg):
-    experiment_name = "vaimp_rotation"
-
-
-@configclass
 class VAIMPWalkWidePPORunnerCfg(VAIMPPPORunnerCfg):
     experiment_name = "vaimp_walk_wide"
 

@@ -157,48 +157,7 @@ gym.register(
     },
 )
 
-# Turning in place on uneven terrain imitating turn-left/turn-right references, teacher and student
-gym.register(
-    id="VAIMP-Rotation-v0",
-    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRotationEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPRotationPPORunnerCfg",
-    },
-)
-
-gym.register(
-    id="VAIMP-Rotation-Play-v0",
-    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRotationEnvCfg_PLAY",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPRotationPPORunnerCfg",
-    },
-)
-
-gym.register(
-    id="VAIMP-Rotation-Distill-v0",
-    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRotationDistillEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RotationDistillationRunnerRecurrentCfg",
-    },
-)
-
-gym.register(
-    id="VAIMP-Rotation-Distill-Play-v0",
-    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRotationDistillEnvCfg_PLAY",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RotationDistillationRunnerRecurrentCfg",
-    },
-)
-
-# Single wide-stance walking gait that also turns in place (no rotation policy), teacher and student
+# Single wide-stance walking gait that also turns in place, teacher and student
 gym.register(
     id="VAIMP-WalkWide-v0",
     entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
@@ -250,18 +209,7 @@ gym.register(
     },
 )
 
-# Navigation with the frozen walk and rotation students sharing one env
-gym.register(
-    id="VAIMP-Nav-Rotation-Distill-v0",
-    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
-    disable_env_checker=True,
-    kwargs={
-        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPNavRotationDistillEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughNavDistillationRunnerRecurrentCfg",
-    },
-)
-
-# Navigation with the frozen run student alone
+# Navigation with the frozen run student
 gym.register(
     id="VAIMP-Nav-Run-Distill-v0",
     entry_point=f"{__name__}.vaimp_env:VAIMPEnv",

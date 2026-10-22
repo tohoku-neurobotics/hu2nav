@@ -56,7 +56,6 @@ from source.humanoid.humanoid.robots.unitree import UNITREE_G1_23DOF_CFG
 from source.humanoid.humanoid.tasks.direct.humanoid.terrains import ROUGH_TERRAINS_CFG
 from modules.motion_prim import MotionPrim, MotionPrimCfg
 from learn.env_wrapper import gait_view_indices
-from learn.walk_rotation import select_gait, WALK_PRIM_ID, TURN_LEFT_PRIM_ID, TURN_RIGHT_PRIM_ID
 
 from environment.env_for_visualization import CrowdSim
 
@@ -598,7 +597,7 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
                   contact_sensor: ContactSensor, origin: torch.Tensor, 
                   motion_prim: MotionPrim, actuated_joint_ids: list[int],
                   env_nav: CrowdSim, obs_dict_nav, info_nav, 
-                  encoder_humanoid, encoder_lidar, actor, loco_walk, loco_rotation, device):
+                  encoder_humanoid, encoder_lidar, actor, loco, device):
     """Runs the simulation loop."""
     # Define simulation stepping
     sim_dt = sim.get_physics_dt()
@@ -615,10 +614,9 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
     motion_prim.reset(env_ids)
     #  x and y-axis linear velocity, yaw angular velocity commands, one-hot motion primitive choice, motionless flag
     commands_loco = torch.zeros(1, 3 + motion_prim.num_motion_prims + 1, device=device)
-    # zero commands at reset: standing still under the rotation student
-    use_rotation = torch.ones(1, dtype=torch.bool, device=device)
-    set_commands(commands_loco, torch.zeros(1, 3, device=device),
-                 torch.full((1,), TURN_LEFT_PRIM_ID, dtype=torch.long, device=device), motion_prim.num_motion_prims)
+    # zero commands at reset: standing still
+    prim_ids = torch.zeros(1, dtype=torch.long, device=device)
+    set_commands(commands_loco, torch.zeros(1, 3, device=device), prim_ids, motion_prim.num_motion_prims)
     actions_loco = torch.zeros(1, 23 + 1, device=device)  # one is gait frequency
     obs_loco, robot_global_pose_isaac = get_robot_observation_pose(robot, commands_loco, actions_loco, motion_prim, actuated_joint_ids)
 
@@ -627,17 +625,13 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
 
     set_obstacles(scene_entities, obs_dict_nav, env_nav.human_num, env_nav.static_obstacle_num, init_humanoid_pose_w, device)
     
-    # each student sees the gait block of its own motion primitives, the navigation policy none of it
+    # the student sees the whole observation, the navigation policy none of the gait block
     obs_dim = obs_loco.shape[-1]
     num_prims = motion_prim.num_motion_prims
-    walk_obs_indices = gait_view_indices(obs_dim, GAIT_BLOCK_START, num_prims, [WALK_PRIM_ID]).to(device)
-    rotation_obs_indices = gait_view_indices(obs_dim, GAIT_BLOCK_START, num_prims, [TURN_LEFT_PRIM_ID, TURN_RIGHT_PRIM_ID]).to(device)
     humanoid_obs_indices = gait_view_indices(obs_dim, GAIT_BLOCK_START, num_prims, None).to(device)
 
-    # num_layers, current_batch_size, hidden_size, of the student in charge
-    def fresh_hidden():
-        return (torch.zeros(1, 1, HIDDEN_SIZE, device=device), torch.zeros(1, 1, HIDDEN_SIZE, device=device))
-    hidden = fresh_hidden()
+    # num_layers, current_batch_size, hidden_size
+    hidden = (torch.zeros(1, 1, HIDDEN_SIZE, device=device), torch.zeros(1, 1, HIDDEN_SIZE, device=device))
     humanoid_hidden_states = hidden[0]
     humanoid = torch.cat((obs_loco[:, humanoid_obs_indices], humanoid_hidden_states.detach().clone().squeeze(0)), dim=-1)
 
@@ -655,19 +649,11 @@ def run_simulator(sim: sim_utils.SimulationContext, robot: Articulation, scene_e
         scaled_action = scale_action(actions_mean)
         zeros = torch.zeros(scaled_action.shape[0], 1, device=device)
         commands_nav = torch.cat((scaled_action[:, :1], zeros, scaled_action[:, 1:]), dim=1)
-        # below 0.1 m/s the rotation student with zero linear velocity, otherwise the walk student
-        use_rotation_prev = use_rotation
-        commands_for_loco, use_rotation, prim_ids = select_gait(commands_nav)
-        if bool(use_rotation_prev != use_rotation):
-            hidden = fresh_hidden()  # a student taking over starts from a fresh recurrent state
-        set_commands(commands_loco, commands_for_loco, prim_ids, num_prims)
+        set_commands(commands_loco, commands_nav, prim_ids, num_prims)
         obs_loco, robot_global_pose_isaac = get_robot_observation_pose(robot, commands_loco, actions_loco, motion_prim, actuated_joint_ids)
         died = torch.zeros(1, dtype=torch.bool, device=device)
         for j in range(N_LOCO):
-            if bool(use_rotation):
-                actions_loco, hidden = loco_rotation(obs_loco[:, rotation_obs_indices], hidden)
-            else:
-                actions_loco, hidden = loco_walk(obs_loco[:, walk_obs_indices], hidden)
+            actions_loco, hidden = loco(obs_loco, hidden)
             humanoid_hidden_states = hidden[0]
             actions_loco_clone = actions_loco.clone()
             motion_prim.advance_states(actions_loco_clone[:, 0])
@@ -730,12 +716,10 @@ def main():
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(GLOBAL_SEED)
 
-    # TODO: navigation policy trained by train_lidar.py with the walk and rotation students, exported by play_lidar.py
+    # TODO: navigation policy trained by train_lidar.py, exported by play_lidar.py
     path_nav = './logs/nav/asymmetric_rl/2026-06-15_18-48-30/exported'
-    # TODO: the walk student trained on the GPU server with turning-aware imitation, exported by scripts_loco/rsl_rl/play.py
+    # TODO: its locomotion student, exported by scripts_loco/rsl_rl/play.py (set motion_data_filenames below to its reference)
     path_loco = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/exported'
-    # TODO: the rotation student (VAIMP-Rotation-Distill-v0), exported by scripts_loco/rsl_rl/play.py
-    path_rotation = ''
     filename_encoder_humanoid = 'encoder_humanoid.pt'
     filename_encoder_lidar = 'encoder_lidar.pt'
     filename_actor = 'actor.pt'
@@ -745,7 +729,6 @@ def main():
     load_path_encoder_lidar = os.path.join(path_nav, filename_encoder_lidar)
     load_path_actor = os.path.join(path_nav, filename_actor)
     load_path_loco = os.path.join(path_loco, filename_loco)
-    load_path_rotation = os.path.join(path_rotation, filename_loco)
 
     # Map to the correct device (e.g., 'cpu' or 'cuda:0')
     device = torch.device('cuda:0')
@@ -755,14 +738,12 @@ def main():
     loaded_encoder_lidar = torch.jit.load(load_path_encoder_lidar, map_location=device)
     loaded_actor = torch.jit.load(load_path_actor, map_location=device)
     loaded_loco = torch.jit.load(load_path_loco, map_location=device)
-    loaded_rotation = torch.jit.load(load_path_rotation, map_location=device)
 
     # Set them to evaluation mode for inference
     loaded_encoder_humanoid.eval()
     loaded_encoder_lidar.eval()
     loaded_actor.eval()
     loaded_loco.eval()
-    loaded_rotation.eval()
 
     env_nav = CrowdSim()
     obs_dict_nav, info_nav = env_nav.reset()
@@ -803,18 +784,14 @@ def main():
     ]
     actuated_joint_ids, _ = robot.find_joints(actuated_joint_names)
 
-    # same motion primitives as VAIMP-Nav-Rotation-Distill-v0: walk (walk student), turn left/right (rotation student)
+    # the student's motion primitive, as in its navigation env (VAIMP-Nav-Distill-v0 for the walk student)
     motion_prim_cfg: MotionPrimCfg = MotionPrimCfg()
     motion_prim_cfg.motion_data_filenames = {
         "walkslow_loop": "resampled_walkslow_loop_reduce.npz",
-        "turn_left": "kimodo_turning_v3/resampled_kimodo_turn_left_medium_sym.npz",
-        "turn_right": "kimodo_turning_v3/resampled_kimodo_turn_right_medium_sym.npz",
     }
 
     motion_prim_cfg.motion_data_vel = {
         "walkslow_loop": 1.0,
-        "turn_left": 0.0,
-        "turn_right": 0.0,
     }
     motion_prim = MotionPrim(
             motionless_pose=robot.data.default_joint_pos[0, actuated_joint_ids],
@@ -835,7 +812,7 @@ def main():
     run_simulator(sim, robot, scene_entities,
                   contact_sensor, origin, 
                   motion_prim, actuated_joint_ids, env_nav, obs_dict_nav, info_nav,
-                  loaded_encoder_humanoid, loaded_encoder_lidar, loaded_actor, loaded_loco, loaded_rotation, device)
+                  loaded_encoder_humanoid, loaded_encoder_lidar, loaded_actor, loaded_loco, device)
 
 
 if __name__ == "__main__":

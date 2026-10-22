@@ -54,13 +54,15 @@ maps and base linear velocity (LSTM). The students are what navigation uses.
 - run: the same two commands after switching the reference in `VAIMPEnvCfg.__post_init__`
   (`vaimp_env_cfg.py`, `motion_data_filenames`) from `"walkslow_loop": "resampled_walkslow_loop_reduce.npz"`
   to `"run_loop": "modified_run-hug.npz"`
-- rotation (turning in place on uneven terrain, used instead of the walk policy below 0.1 m/s, because the
-  walking gait makes the feet collide when it turns in place)
+- wide walk (reference `resampled_walkslow_loop_wide.npz`, wider stance, also turns in place; the narrow walk
+  makes the feet collide when it turns in place). `VAIMP-WalkWide-Sym-v0` continues a teacher with left/right
+  symmetry augmentation and mirror loss
   ```bash
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-Rotation-v0
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-Rotation-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp_rotation/<run>/model_N.pt
+  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkWide-v0 --max_iterations 15000
+  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkWide-Sym-v0 --resume --load_run <run> --checkpoint model_N.pt --max_iterations 5000
+  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkWide-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp_walk_wide/<run>/model_N.pt
   ```
-Logs: `logs/rsl_rl/{vaimp,vaimp_distill,vaimp_rotation,vaimp_rotation_distill}/`. Without `--teacher_checkpoint`,
+Logs: `logs/rsl_rl/{vaimp,vaimp_distill,vaimp_walk_wide,vaimp_walk_wide_distill}/`. Without `--teacher_checkpoint`,
 distillation uses the teacher hardcoded in `scripts_loco/rsl_rl/train.py`.
 
 ### 2. Navigation pre-training (2D crowd simulator only, no Isaac Sim)
@@ -69,10 +71,9 @@ python scripts_nav/train.py        # -> logs/run_xxx/crowd_navigation_lidar/
 ```
 
 ### 3. Hierarchical navigation training (navigation policy on top of the frozen students in Isaac Sim)
-Set the students (`loco_path`, `rotation_path`) and the pre-trained warm start (`nav_warm_start_path`) in `train_lidar.py`, then
+Set the student (`teacher_student_load_run`) and the pre-trained warm start (`nav_warm_start_path`) in `train_lidar.py`, then
 ```bash
-python train_lidar.py --headless --task VAIMP-Nav-Rotation-Distill-v0   # walk + rotation students
-python train_lidar.py --headless --task VAIMP-Nav-Run-Distill-v0        # run student alone
+python train_lidar.py --headless --task VAIMP-Nav-Run-Distill-v0        # run student
 ```
 -> `logs/nav/humanoid_lidar/<run>/`
 
@@ -80,21 +81,20 @@ python train_lidar.py --headless --task VAIMP-Nav-Run-Distill-v0        # run st
 
 ### Locomotion students only (Isaac Sim, keyboard or scripted commands)
 ```bash
-python scripts_loco/rsl_rl/play_gaits.py --gait walk_rotation                      # walk + rotation switching, as deployed
-python scripts_loco/rsl_rl/play_gaits.py --gait walk                               # walk student alone, also turning in place
-python scripts_loco/rsl_rl/play_gaits.py --gait run                                # run student alone
+python scripts_loco/rsl_rl/play_gaits.py --gait run                                # run student, as deployed
+python scripts_loco/rsl_rl/play_gaits.py --gait walk                               # walk student
 python scripts_loco/rsl_rl/play_gaits.py --gait run --control script --terrain flat
-python scripts_loco/rsl_rl/play_gaits.py --gait walk_rotation --control script --headless --video   # -> logs/loco/play_gaits/<gait>/videos/
+python scripts_loco/rsl_rl/play_gaits.py --gait run --control script --headless --video   # -> logs/loco/play_gaits/<gait>/videos/
+python scripts_loco/rsl_rl/play_teacher.py --headless --video --script turn --checkpoint <teacher .pt>   # teacher turning in place
 ```
 Keyboard (click the viewport first): UP/DOWN forward speed +-0.1 m/s (0 to 1.0), LEFT/RIGHT yaw rate +-0.1 rad/s
 (-1.0 to 1.0, positive turns left), SPACE stop, N camera to the next robot. `--control script` repeats stand, walk,
 walk and turn, turn in place left/right, fast walk, stop. Other options: `--num_envs` (default 9), `--terrain rough|flat`,
-`--fast` (not real time), `--max_time <s>`, `--walk_checkpoint/--rotation_checkpoint/--run_checkpoint`.
-The terminal prints the command, the student in charge and the measured velocity of the followed robot every second.
+`--fast` (not real time), `--max_time <s>`, `--walk_checkpoint/--run_checkpoint`.
+The terminal prints the command and the measured velocity of the followed robot every second.
 
 ### Navigation (Isaac Sim + crowd simulator, 500 episodes, success/collision/fall rates and navigation time)
 ```bash
-python play_lidar.py --headless --task VAIMP-Nav-Rotation-Distill-v0   # trained walk + rotation navigation policy
 python play_lidar.py --headless --task VAIMP-Nav-Run-Distill-v0        # trained run navigation policy
 python play_lidar.py --headless --task VAIMP-Nav-Run-Distill-v0 --nav_warm_start   # crowd-sim pre-trained policy only
 python play_lidar_dwa.py --headless --task VAIMP-Nav-Run-Distill-v0    # DWA baseline
@@ -105,6 +105,6 @@ The navigation checkpoint is `nav_path_prefix` in `play_lidar.py`. Drop `--headl
 
 ### Export for deployment
 - navigation policy: `play_lidar.py` writes TorchScript and ONNX to `<run>/exported/`
-- locomotion students to ONNX (from the stateless TorchScript students in `logs/deploy/`):
+- locomotion students to ONNX (from the stateless TorchScript students in `logs/deploy/` or a distillation checkpoint):
   `python scripts_loco/export_students_onnx.py <student_jit.pt> <student.onnx>` (needs `pip install onnxruntime`)
 - MuJoCo sim2sim check of a student: `scripts_loco/export_sim2sim.py`, `scripts_loco/sim2sim_mujoco.py`

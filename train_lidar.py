@@ -22,8 +22,8 @@ parser.add_argument("--video", action="store_true", default=False, help="Record 
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=128, help="Number of environments to simulate.")
-# VAIMP-Nav-Rotation-Distill-v0: walk + rotation students; VAIMP-Nav-Run-Distill-v0: run student alone
-parser.add_argument("--task", type=str, default="VAIMP-Nav-Rotation-Distill-v0", help="Name of task, w/o Distill.")
+# VAIMP-Nav-Run-Distill-v0: run student
+parser.add_argument("--task", type=str, default="VAIMP-Nav-Run-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=True, help="Load pre-trained navigation policy as warm-start.")
@@ -81,7 +81,7 @@ from rsl_rl.utils import check_nan
 
 from learn.runners import OnPolicyRunnerLoco, DistillationRunnerLoco
 from learn.env_wrapper import LocoEnvWrapper
-from learn.walk_rotation import WalkRotationLocomotion
+from learn.nav_locomotion import NavLocomotion
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -180,34 +180,22 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         env_loco = gym.wrappers.RecordVideo(env_loco, **video_kwargs)
 
     env_loco = LocoEnvWrapper(env_loco, clip_actions=agent_cfg.clip_actions)
-    # walk gait: frozen walk and rotation students, rotation below 0.1 m/s linear velocity command, walk otherwise
-    # run gait: the frozen run student alone, it turns in place without feet collision
-    run_gait = "Run" in args_cli.task
+    # the frozen run student, it turns in place without feet collision
     teacher_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_distill")
    
     # *************** keep this checkpoint and do not remove ***********************
     # teacher_student_load_run = '2026-05-02_10-50-02'
     # teacher_student_load_checkpoint = 'model_11600.pt'  # walk original
-    teacher_student_load_run = '2026-10-01_15-25-58_walk'  # walk with turning-aware imitation
+    teacher_student_load_run = '2026-10-01_15-28-35_run'  # run with turning-aware imitation
     teacher_student_load_checkpoint = 'model_14999.pt'
-    if run_gait:
-        teacher_student_load_run = '2026-10-01_15-28-35_run'  # run with turning-aware imitation
-        teacher_student_load_checkpoint = 'model_14999.pt'
     # *************** keep this checkpoint and do not remove ***********************
     teacher_student_checkpoint = os.path.join(teacher_student_policy_root_path, teacher_student_load_run, teacher_student_load_checkpoint)
 
-    rotation_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_rotation_distill")
-    rotation_student_load_run = '2026-10-02_21-57-36_rotation_student_flat'  # rotation with flat tiles
-    rotation_student_load_checkpoint = 'model_14999.pt'
-    rotation_student_checkpoint = os.path.join(rotation_student_policy_root_path, rotation_student_load_run, rotation_student_load_checkpoint)
-    if run_gait:
-        rotation_student_checkpoint = None
-
-    loco = WalkRotationLocomotion(env_loco, env_cfg, agent_cfg, teacher_student_checkpoint, rotation_student_checkpoint, args_cli.device)
+    loco = NavLocomotion(env_loco, env_cfg, agent_cfg, teacher_student_checkpoint, args_cli.device)
     # the navigation policy sees the locomotion observation without the gait block
     humanoid_shape = (loco.humanoid_obs_dim,)
     # write git state to logs
-    loco.runner_walk.add_git_repo_to_log(__file__)
+    loco.runner.add_git_repo_to_log(__file__)
     # *********************** locomotion ***********************
 
 
@@ -275,7 +263,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                 zeros = torch.zeros(actions_nav_tensor.shape[0], 1, device=args_cli.device)
                 # insert a zero column into actions_nav_tensor because the y-direction velocity command is always zero
                 commands_nav = torch.cat((actions_nav_tensor[:, :1], zeros, actions_nav_tensor[:, 1:]), dim=1)
-                # below 0.1 m/s the rotation student with zero linear velocity, otherwise the walk student
                 obs_dict_loco = loco.command(commands_nav)
                 # **************************** Rollout loco ****************************
                 terminateds_humanoid = torch.zeros(args_cli.num_envs, dtype=torch.bool, device=args_cli.device)
@@ -288,7 +275,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                     obs_dict_loco, rewards_loco, terminateds_loco, truncateds_loco, extras_loco = \
                         env_loco.step(actions_loco.to(args_cli.device))
                     # Check for NaN values from the environment
-                    if loco.runner_walk.cfg.get("check_for_nan", True):
+                    if loco.runner.cfg.get("check_for_nan", True):
                         check_nan(obs_dict_loco, rewards_loco, terminateds_loco | truncateds_loco)
                     # Move to device
                     obs_dict_loco, rewards_loco, terminateds_loco, truncateds_loco = (

@@ -18,8 +18,7 @@ class GaitView:
     """Presents a multi-primitive locomotion env to a policy trained with a subset of its primitives.
 
     Used to construct and load a frozen student whose observation one-hot covers only its own
-    primitives, e.g. the walk student (walkslow_loop) or the rotation student (turn left/right),
-    while both run on one env holding all primitives.
+    primitives (all of them in a single-primitive env).
     """
 
     def __init__(self, env, prim_ids: list[int], policy_gait_start: int, critic_gait_start: int):

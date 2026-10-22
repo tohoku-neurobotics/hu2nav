@@ -1,9 +1,8 @@
 """Visualize the frozen locomotion students in Isaac Sim, driven by the keyboard or a scripted command sequence.
 
 Same setup as the deployed navigation stack (play_lidar.py), without the navigation policy:
-  --gait walk_rotation  walk student, rotation (turn-in-place) student below 0.1 m/s   (VAIMP-Nav-Rotation-Distill-v0)
-  --gait walk           walk student alone, also for turning in place                 (VAIMP-Nav-Rotation-Distill-v0)
-  --gait run            run student alone                                            (VAIMP-Nav-Run-Distill-v0)
+  --gait run   run student    (VAIMP-Nav-Run-Distill-v0)
+  --gait walk  walk student   (VAIMP-Nav-Distill-v0)
 Commands (vx, wz) go to every robot and are applied every N_LOCO = 10 locomotion steps (5 Hz), as from the
 navigation policy. The camera follows robot 0.
 
@@ -14,9 +13,9 @@ Keyboard (click the viewport first):
   N             next robot for the camera
 
 Run from the repo root, e.g.
-  python scripts_loco/rsl_rl/play_gaits.py --gait walk_rotation
+  python scripts_loco/rsl_rl/play_gaits.py --gait run
   python scripts_loco/rsl_rl/play_gaits.py --gait run --control script --terrain flat
-  python scripts_loco/rsl_rl/play_gaits.py --gait walk_rotation --control script --headless --video
+  python scripts_loco/rsl_rl/play_gaits.py --gait walk --control script --headless --video
 """
 
 import argparse
@@ -29,21 +28,18 @@ from isaaclab.app import AppLauncher
 import cli_args  # isort: skip
 
 GAIT_TASKS = {
-    "walk_rotation": "VAIMP-Nav-Rotation-Distill-v0",
-    "walk": "VAIMP-Nav-Rotation-Distill-v0",
     "run": "VAIMP-Nav-Run-Distill-v0",
+    "walk": "VAIMP-Nav-Distill-v0",
 }
 
-parser = argparse.ArgumentParser(description="Visualize the walk, rotation and run locomotion students.")
-parser.add_argument("--gait", choices=list(GAIT_TASKS), default="walk_rotation", help="Locomotion students to play.")
+parser = argparse.ArgumentParser(description="Visualize the walk and run locomotion students.")
+parser.add_argument("--gait", choices=list(GAIT_TASKS), default="run", help="Locomotion student to play.")
 parser.add_argument("--control", choices=["keyboard", "script"], default="keyboard",
                     help="keyboard: drive with the arrow keys; script: repeat a fixed command sequence.")
 parser.add_argument("--terrain", choices=["rough", "flat"], default="rough", help="Training terrains or a flat floor.")
 parser.add_argument("--num_envs", type=int, default=9, help="Number of robots.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment.")
 parser.add_argument("--walk_checkpoint", type=str, default="./logs/rsl_rl/vaimp_distill/2026-10-01_15-25-58_walk/model_14999.pt")
-parser.add_argument("--rotation_checkpoint", type=str,
-                    default="./logs/rsl_rl/vaimp_rotation_distill/2026-10-02_21-57-36_rotation_student_flat/model_14999.pt")
 parser.add_argument("--run_checkpoint", type=str, default="./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt")
 parser.add_argument("--real-time", action="store_true", default=True, help="Run in real time if possible (default).")
 parser.add_argument("--fast", dest="real_time", action="store_false", help="Run as fast as possible.")
@@ -89,7 +85,7 @@ import humanoid.tasks  # noqa: F401
 # repo root for learn/
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../")))
 from learn.env_wrapper import LocoEnvWrapper  # noqa: E402
-from learn.walk_rotation import ROTATION_LINEAR_VEL_THRESHOLD, WalkRotationLocomotion  # noqa: E402
+from learn.nav_locomotion import NavLocomotion  # noqa: E402
 
 N_LOCO = 10  # locomotion steps per command update, as per navigation step
 VX_RANGE = (0.0, 1.0)  # forward speed range the students were trained on
@@ -195,13 +191,8 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
         env = gym.wrappers.RecordVideo(env, **video_kwargs)
     env = LocoEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
-    if args_cli.gait == "run":
-        main_checkpoint, rotation_checkpoint = args_cli.run_checkpoint, None
-    elif args_cli.gait == "walk":
-        main_checkpoint, rotation_checkpoint = args_cli.walk_checkpoint, None
-    else:
-        main_checkpoint, rotation_checkpoint = args_cli.walk_checkpoint, args_cli.rotation_checkpoint
-    loco = WalkRotationLocomotion(env, env_cfg, agent_cfg, main_checkpoint, rotation_checkpoint, device)
+    checkpoint = args_cli.run_checkpoint if args_cli.gait == "run" else args_cli.walk_checkpoint
+    loco = NavLocomotion(env, env_cfg, agent_cfg, checkpoint, device)
 
     commands = KeyboardCommands() if args_cli.control == "keyboard" else script_commands
     if args_cli.control == "keyboard":
@@ -229,8 +220,7 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             viewport.set_view_env_index(camera_env)
         n_resets += int(dones.sum().item())
         if step % int(round(1.0 / dt)) == 0:  # status of the followed robot once per second
-            gait = args_cli.gait if args_cli.gait != "walk_rotation" else ("rotation" if loco.use_rotation[camera_env] else "walk")
-            print(f"[t={t:6.1f}s] robot {camera_env}: command vx={vx:4.2f} wz={wz:+5.2f} | student {gait:8s} | "
+            print(f"[t={t:6.1f}s] robot {camera_env}: command vx={vx:4.2f} wz={wz:+5.2f} | "
                   f"measured vx={robot.data.root_lin_vel_b[camera_env, 0].item():+5.2f} "
                   f"wz={robot.data.root_ang_vel_b[camera_env, 2].item():+5.2f} | episode resets (falls, timeouts) {n_resets}")
 
@@ -249,7 +239,6 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
 
 
 if __name__ == "__main__":
-    print(f"[INFO] Gait '{args_cli.gait}' (rotation student below {ROTATION_LINEAR_VEL_THRESHOLD} m/s for walk_rotation),"
-          f" task {args_cli.task}")
+    print(f"[INFO] Gait '{args_cli.gait}', task {args_cli.task}")
     main()
     simulation_app.close()

@@ -23,8 +23,8 @@ parser.add_argument("--video", action="store_true", default=False, help="Record 
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=500, help="Number of environments to simulate.")
-# VAIMP-Nav-Rotation-Distill-v0: walk + rotation students; VAIMP-Nav-Run-Distill-v0: run student alone
-parser.add_argument("--task", type=str, default="VAIMP-Nav-Rotation-Distill-v0", help="Name of task, w/o Distill.")
+# VAIMP-Nav-Run-Distill-v0: run student
+parser.add_argument("--task", type=str, default="VAIMP-Nav-Run-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=False, help="Load pre-trained navigation policy as warm-start.")
@@ -82,7 +82,7 @@ from rsl_rl.utils import check_nan
 
 from learn.runners import OnPolicyRunnerLoco, DistillationRunnerLoco
 from learn.env_wrapper import LocoEnvWrapper
-from learn.walk_rotation import WalkRotationLocomotion
+from learn.nav_locomotion import NavLocomotion
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -183,27 +183,19 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # wrap around environment for rsl-rl
     env_loco = LocoEnvWrapper(env_loco, clip_actions=agent_cfg.clip_actions)
 
-    # frozen walk and rotation students: rotation below 0.1 m/s linear velocity command, walk otherwise
-    # load pre-trained teacher and student policy without terrain observation, 
-    loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-25-58_walk/model_14999.pt"   # walk with turning-aware imitation
+    # the frozen run student (pre-trained teacher and student policy without terrain observation),
+    # it turns in place without feet collision
+    loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
 
     # *************** keep this checkpoint and do not remove ***********************
     # loco_path = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt'
     # *************** keep this checkpoint and do not remove ***********************
 
-    rotation_path = "./logs/rsl_rl/vaimp_rotation_distill/2026-10-02_21-57-36_rotation_student_flat/model_14999.pt"   # rotation with flat tiles
-
-    # run gait: the frozen run student alone, it turns in place without feet collision
-    run_gait = "Run" in args_cli.task
-    if run_gait:
-        loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
-        rotation_path = None
-
-    loco = WalkRotationLocomotion(env_loco, env_cfg, agent_cfg, loco_path, rotation_path, args_cli.device)
+    loco = NavLocomotion(env_loco, env_cfg, agent_cfg, loco_path, args_cli.device)
     # the navigation policy sees the locomotion observation without the gait block
     humanoid_shape = (loco.humanoid_obs_dim,)
     # write git state to logs
-    loco.runner_walk.add_git_repo_to_log(__file__)
+    loco.runner.add_git_repo_to_log(__file__)
     # *********************** locomotion ***********************
 
 
@@ -219,36 +211,17 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # navigation time std:  4.809774970653666
     # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-09-04_09-29-18_run_mask_1_0/model_3340"
     # NOTE: navigation policies trained with the walk-only locomotion policy take a different humanoid input
-    # (full locomotion observation); use one trained by train_lidar.py with the walk and rotation students
+    # (full locomotion observation); use one trained by train_lidar.py with the run student
     # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-09-17_11-25-05_walk_original/model_3220"
-    # model_2760, walk + rotation students (500 envs)
-    # success_rate_train:  0.946
-    # fall_rate_train:  0.002
-    # collision_rate_train:  0.048
-    # timeout_rate_train:  0.006
-    # out_area_rate_train:  0.0
-    # navigation time mean:  21.085835
-    # navigation time std:  3.9172789817611826
-    # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-03_23-17-52/model_2760"
-    # model_2460, walk + rotation students, best, keep it, final deployment (500 envs, best success/fall balance)
-    # success_rate_train:  0.956
+    # model_4480, run student, best, keep it, final deployment (500 envs, best of all 301 checkpoints)
+    # success_rate_train:  0.986
     # fall_rate_train:  0.0
-    # collision_rate_train:  0.042
-    # timeout_rate_train:  0.002
+    # collision_rate_train:  0.014
+    # timeout_rate_train:  0.0
     # out_area_rate_train:  0.0
-    # navigation time mean:  21.543514
-    # navigation time std:  4.141631708671992
-    nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-03_23-17-52/model_2460"  # walk + rotation students
-    if run_gait:
-        # model_4480, run student alone, best, keep it, final deployment (500 envs, best of all 301 checkpoints)
-        # success_rate_train:  0.986
-        # fall_rate_train:  0.0
-        # collision_rate_train:  0.014
-        # timeout_rate_train:  0.0
-        # out_area_rate_train:  0.0
-        # navigation time mean:  19.607708
-        # navigation time std:  3.812114470943622
-        nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-06_11-19-46/model_4480"  # run student alone
+    # navigation time mean:  19.607708
+    # navigation time std:  3.812114470943622
+    nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-06_11-19-46/model_4480"  # run student
     # create runner
     runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), device=args_cli.device, seed=args_cli.seed)
 
@@ -257,7 +230,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print('[INFO] Loading pre-trained navigation policy:', nav_warm_start_path)
         runner_nav.load_warm_start(nav_warm_start_path)
         # trajectories of the untrained (crowd-sim pre-trained) policy go next to it, not to the re-trained run
-        nav_path_prefix = os.path.splitext(nav_warm_start_path)[0] + ("_with_run_student" if run_gait else "_with_walk_rotation_students")
+        nav_path_prefix = os.path.splitext(nav_warm_start_path)[0] + "_with_run_student"
     else:
         nav_path = nav_path_prefix + ".pt"  # current best
         print('[INFO] Loading re-trained navigation policy:', nav_path)
@@ -311,7 +284,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             actions_nav_tensor = torch.from_numpy(actions_nav).to(args_cli.device)
             zeros = torch.zeros(actions_nav_tensor.shape[0], 1, device=args_cli.device)
             commands_nav = torch.cat((actions_nav_tensor[:, :1], zeros, actions_nav_tensor[:, 1:]), dim=1)
-            # below 0.1 m/s the rotation student with zero linear velocity, otherwise the walk student
             obs_dict_loco = loco.command(commands_nav)
             log_trajectories['robot_prop'].append(obs_dict_loco['policy'].clone().detach().cpu().numpy())
 

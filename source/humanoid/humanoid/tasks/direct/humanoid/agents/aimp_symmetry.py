@@ -13,7 +13,7 @@ state of a reference with left/right symmetric half cycles (ref(phase + 0.5) = m
 resampled_walkslow_loop_wide.npz) is the same state half a cycle later, so the phase moves by 0.5 (the observation
 encodes the phase in [0, 1) as sin and cos of it in radians); the deviation from the reference then simply mirrors.
 Motionless envs (phase held at 0, symmetric standing pose) keep their phase. The motion prim one-hot is unchanged, which
-assumes every reference is left/right symmetric by itself (not the turn left / turn right pair of the rotation task).
+assumes every reference is left/right symmetric by itself.
 """
 
 from __future__ import annotations

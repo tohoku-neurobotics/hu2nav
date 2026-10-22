@@ -266,7 +266,7 @@ class VAIMPDistillEnvCfg(VAIMPEnvCfg):
         self.state_space = self.observation_space + 3 + 187  # with 3 body linear velocities  
 
         # the teacher handles every terrain level: spread the students evenly over all levels instead of a
-        # curriculum (for rotation, the yaw tracking curriculum would hold the students at level 0)
+        # curriculum
         self.enable_curriculum = False
         self.terrain.max_init_terrain_level = None
 
@@ -419,9 +419,9 @@ class VAIMPEnvCfg_PLAY(VAIMPEnvCfg):
         # Fix the motion primitive manager initialization
         self.motion_prim_cfg.use_fixed_initialization = True
 
-        self.commands.lin_vel_x_ranges = (0.0, 0.0)  
+        self.commands.lin_vel_x_ranges = (0.0, 1.0)
         self.commands.lin_vel_y_ranges = (0.0, 0.0)
-        self.commands.ang_vel_z_ranges = (-0.7, 0.7)
+        self.commands.ang_vel_z_ranges = (-1.0, 1.0)
 
 @configclass
 class VAIMPDistillEnvCfg_PLAY(VAIMPDistillEnvCfg):
@@ -469,130 +469,15 @@ class VAIMPDistillEnvCfg_PLAY(VAIMPDistillEnvCfg):
         # Fix the motion primitive manager initialization
         self.motion_prim_cfg.use_fixed_initialization = True
 
-        self.commands.lin_vel_x_ranges = (0.0, 0.0) 
+        self.commands.lin_vel_x_ranges = (0.0, 1.0)
         self.commands.lin_vel_y_ranges = (0.0, 0.0)
-        self.commands.ang_vel_z_ranges = (-0.7, 0.7) 
+        self.commands.ang_vel_z_ranges = (-1.0, 1.0)
 
-
-
-def configure_rotation(cfg):
-    """Turning in place on uneven terrain, imitating symmetric turn-left/turn-right references.
-
-    Called after the parent __post_init__: the observation/state spaces computed there for one motion
-    primitive are corrected for the two turning primitives. Commands are yaw rates only (|wz| < 0.1 is
-    standing) and the reference follows the yaw command sign. Feet self-collision is discouraged by a
-    minimum feet distance and the stance foot yaw slip; the terrain curriculum follows yaw tracking
-    and survival instead of walked distance.
-    """
-    num_prims_before = len(cfg.motion_prim_cfg.motion_data_filenames)
-
-    # symmetric in-place turning pair (kimodo_turning_v3), nominal 0.6 rad/s;
-    # order matters for motion_prim_by_yaw_sign: 0 turns left (wz >= 0), 1 turns right
-    cfg.motion_prim_cfg.motion_data_filenames = {
-        "turn_left": "kimodo_turning_v3/resampled_kimodo_turn_left_medium_sym.npz",
-        "turn_right": "kimodo_turning_v3/resampled_kimodo_turn_right_medium_sym.npz",
-    }
-    cfg.motion_prim_cfg.motion_data_vel = {
-        "turn_left": 0.0,
-        "turn_right": 0.0,
-    }
-    cfg.motion_prim_by_yaw_sign = True
-
-    # one-hot motion primitive choice in actor and critic observations
-    num_prims_delta = len(cfg.motion_prim_cfg.motion_data_filenames) - num_prims_before
-    cfg.observation_space += num_prims_delta
-    cfg.state_space += num_prims_delta
-
-    # yaw rate commands only, without heading tracking
-    cfg.commands.lin_vel_x_ranges = (0.0, 0.0)
-    cfg.commands.lin_vel_y_ranges = (0.0, 0.0)
-    cfg.commands.ang_vel_z_ranges = (-1.0, 1.0)
-    cfg.commands.sample_heading_tracking_envs = False
-    cfg.commands.heading_tracking_envs_prob = 0.0
-    cfg.commands.standing_still_envs_prob = 0.1
-
-    # heading targets are unused without heading tracking
-    cfg.cheat_reward_scale = 0.0
-    # the turning references already contain the turning motion: imitate all joints
-    cfg.imitation_turn_relax = {}
-
-    # do not pivot on a planted foot and keep the feet apart (the references keep >= 0.22 m)
-    cfg.foot_yaw_slip_reward_scale = -1.0
-    cfg.feet_min_distance = 0.2
-    cfg.feet_min_distance_reward_scale = -50.0
-
-    cfg.curriculum_by_yaw_tracking = True
-
-    # turning in place stays where it spawns: spawn across the whole tile (slopes, box edges), not on its platform
-    cfg.spawn_across_terrain = True
-
-    # also perfectly flat tiles (flat at every level): without them the turning gait fell ~20% of the time on flat
-    # floors, which even the easiest rough tiles are not. A copy, so that walking and running keep their terrain.
-    cfg.terrain.terrain_generator = copy.deepcopy(cfg.terrain.terrain_generator)
-    cfg.terrain.terrain_generator.sub_terrains["flat"] = terrain_gen.MeshPlaneTerrainCfg(proportion=0.25)
-
-
-@configclass
-class VAIMPRotationEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_rotation(self)
-
-
-@configclass
-class VAIMPRotationDistillEnvCfg(VAIMPDistillEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_rotation(self)
-
-
-@configclass
-class VAIMPRotationEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_rotation(self)
-        self.commands.ang_vel_z_ranges = (-0.7, 0.7)
-
-
-@configclass
-class VAIMPRotationDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_rotation(self)
-        self.commands.ang_vel_z_ranges = (-0.7, 0.7)
-
-
-@configclass
-class VAIMPNavRotationDistillEnvCfg(VAIMPNavDistillEnvCfg):
-    """Navigation env shared by the frozen walk and rotation students.
-
-    Motion primitives: 0 walkslow_loop (walk student), 1/2 turn left/right (rotation student). The navigation
-    loop sets commands and primitive choices through AIMPEnv.set_commands.
-    """
-
-    def __post_init__(self):
-        super().__post_init__()
-
-        num_prims_before = len(self.motion_prim_cfg.motion_data_filenames)
-        self.motion_prim_cfg.motion_data_filenames = {
-            "walkslow_loop": "resampled_walkslow_loop_reduce.npz",
-            "turn_left": "kimodo_turning_v3/resampled_kimodo_turn_left_medium_sym.npz",
-            "turn_right": "kimodo_turning_v3/resampled_kimodo_turn_right_medium_sym.npz",
-        }
-        self.motion_prim_cfg.motion_data_vel = {
-            "walkslow_loop": 1.0,
-            "turn_left": 0.0,
-            "turn_right": 0.0,
-        }
-        # one-hot motion primitive choice in actor and critic observations
-        num_prims_delta = len(self.motion_prim_cfg.motion_data_filenames) - num_prims_before
-        self.observation_space += num_prims_delta
-        self.state_space += num_prims_delta
 
 
 @configclass
 class VAIMPNavRunDistillEnvCfg(VAIMPNavDistillEnvCfg):
-    """Navigation env for the frozen run student alone (it turns in place without feet collision, no rotation policy).
+    """Navigation env for the frozen run student (it also turns in place).
 
     Motion primitive: 0 run_loop. The navigation loop sets commands through AIMPEnv.set_commands.
     """
@@ -610,7 +495,7 @@ class VAIMPNavRunDistillEnvCfg(VAIMPNavDistillEnvCfg):
 
 
 def configure_walk_wide(cfg):
-    """Single walking gait that also turns in place, like the run student (no separate rotation policy).
+    """Single walking gait that also turns in place, like the run student.
 
     The reference is the walkslow_loop made left/right symmetric with a wider stance (hip roll +-6 deg compensated at
     the ankle roll, toe-out +-3 deg): lateral feet gap 0.32-0.36 m instead of 0.10-0.20 m, as in the run reference.

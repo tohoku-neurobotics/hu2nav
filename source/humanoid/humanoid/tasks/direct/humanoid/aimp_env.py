@@ -332,8 +332,6 @@ class AIMPEnv(G1Env):
         if hasattr(self.cfg, "override_motion_prim_id"):
             print(f"[INFO] Overriding motion primitive choice, ID: {self.cfg.override_motion_prim_id}")
             motion_prim_choice[:] = self.cfg.override_motion_prim_id
-        if self.cfg.motion_prim_by_yaw_sign:
-            motion_prim_choice = (self.commands[env_ids, 2] < 0.0).long()
 
         self.commands[env_ids, 3:-1] = torch.nn.functional.one_hot(motion_prim_choice, num_classes=self.motion_prim.num_motion_prims).float()
         self.commands[env_ids, 0] *= self.motion_prim.motion_prim_vel_factors[motion_prim_choice]
@@ -349,12 +347,6 @@ class AIMPEnv(G1Env):
 
     def update_commands(self):
         super().update_commands()
-
-        # Keep the turning direction's motion primitive in sync with the yaw command
-        if self.cfg.motion_prim_by_yaw_sign:
-            motion_prim_choice = (self.commands[:, 2] < 0.0).long()
-            self.commands[:, 3:-1] = torch.nn.functional.one_hot(motion_prim_choice, num_classes=self.motion_prim.num_motion_prims).float()
-
         self.apply_motionless_commands()
 
     def apply_motionless_commands(self):
@@ -378,21 +370,7 @@ class AIMPEnv(G1Env):
     def apply_curriculum(self, env_ids: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
         if self.cfg.curriculum_by_walking_time:
             return self.apply_walking_time_curriculum(env_ids)
-        if not self.cfg.curriculum_by_yaw_tracking:
-            return super().apply_curriculum(env_ids)
-
-        # fraction of the maximum yaw tracking reward collected over the ending episode
-        elapsed = self.episode_length_buf[env_ids].float()
-        max_tracking = self.cfg.yaw_rate_reward_scale * self.step_dt * torch.clamp(elapsed, min=1.0)
-        tracking = self.episode_sums["track_ang_vel_z_exp"][env_ids] / max_tracking
-        fell = self.died[env_ids].bool()
-
-        # robots that stayed up and tracked the yaw rate progress to harder terrains, fallen ones go back
-        move_up = ~fell & (elapsed > 0) & (tracking > 0.8)
-        move_down = (fell | ((elapsed > 0) & (tracking < 0.5))) & ~move_up
-
-        self.terrain.update_env_origins(env_ids, move_up, move_down)
-        return torch.mean(self.terrain.terrain_levels.float()), torch.max(self.terrain.terrain_levels.float())
+        return super().apply_curriculum(env_ids)
 
     def apply_walking_time_curriculum(self, env_ids: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor]:
         """Walked-distance curriculum with both thresholds scaled by the share of the episode with a nonzero linear

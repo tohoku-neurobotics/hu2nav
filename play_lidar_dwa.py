@@ -24,8 +24,8 @@ parser.add_argument("--video_length", type=int, default=200, help="Length of the
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=500, help="Number of environments to simulate.")
 # VAIMP-Nav-Distill-v0
-# VAIMP-Nav-Rotation-Distill-v0: walk + rotation students; VAIMP-Nav-Run-Distill-v0: run student alone
-parser.add_argument("--task", type=str, default="VAIMP-Nav-Rotation-Distill-v0", help="Name of task, w/o Distill.")
+# VAIMP-Nav-Run-Distill-v0: run student
+parser.add_argument("--task", type=str, default="VAIMP-Nav-Run-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=True, help="Load pre-trained navigation policy as warm-start.")
@@ -83,7 +83,7 @@ from rsl_rl.utils import check_nan
 
 from learn.runners import OnPolicyRunnerLoco, DistillationRunnerLoco
 from learn.env_wrapper import LocoEnvWrapper
-from learn.walk_rotation import WalkRotationLocomotion
+from learn.nav_locomotion import NavLocomotion
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -184,27 +184,19 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # wrap around environment for rsl-rl
     env_loco = LocoEnvWrapper(env_loco, clip_actions=agent_cfg.clip_actions)
 
-    # frozen walk and rotation students: rotation below 0.1 m/s linear velocity command, walk otherwise
-    # load pre-trained teacher and student policy without terrain observation, 
+    # the frozen run student (pre-trained teacher and student policy without terrain observation),
+    # it turns in place without feet collision
     # loco_path = "./logs/rsl_rl/vaimp_distill/2026-09-03_07-09-58_run_mask_1_0/model_14960.pt"   # run mask 1.0
-    loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-25-58_walk/model_14999.pt"   # walk with turning-aware imitation
+    loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
 
     # *************** keep this checkpoint and do not remove ***********************
     # loco_path = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt'
     # *************** keep this checkpoint and do not remove ***********************
 
-    rotation_path = "./logs/rsl_rl/vaimp_rotation_distill/2026-10-02_21-57-36_rotation_student_flat/model_14999.pt"   # rotation with flat tiles
-
-    # run gait: the frozen run student alone, it turns in place without feet collision
-    run_gait = "Run" in args_cli.task
-    if run_gait:
-        loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
-        rotation_path = None
-
-    loco = WalkRotationLocomotion(env_loco, env_cfg, agent_cfg, loco_path, rotation_path, args_cli.device)
+    loco = NavLocomotion(env_loco, env_cfg, agent_cfg, loco_path, args_cli.device)
 
     # write git state to logs
-    loco.runner_walk.add_git_repo_to_log(__file__)
+    loco.runner.add_git_repo_to_log(__file__)
     # *********************** locomotion ***********************
 
 
@@ -212,7 +204,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     env_nav = MultiEnvManager(seed=args_cli.seed, num_envs=args_cli.num_envs)
     nav_path_prefix = "./logs/nav/humanoid_lidar/dwa/"
     # trajectories per locomotion setup, e.g. dwa/run_student_log_trajectories.npz
-    nav_path_prefix += "run_student_" if run_gait else "walk_rotation_students_"
+    nav_path_prefix += "run_student_"
     # create runner
     runner_nav = DWA(env_nav)  
     # *********************** navigation ***********************
@@ -251,7 +243,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             actions_nav_tensor = torch.from_numpy(actions_nav).to(args_cli.device)
             zeros = torch.zeros(actions_nav_tensor.shape[0], 1, device=args_cli.device)
             commands_nav = torch.cat((actions_nav_tensor[:, :1], zeros, actions_nav_tensor[:, 1:]), dim=1)
-            # below 0.1 m/s the rotation student with zero linear velocity, otherwise the walk student
             obs_dict_loco = loco.command(commands_nav)
 
             # **************************** Rollout loco ****************************

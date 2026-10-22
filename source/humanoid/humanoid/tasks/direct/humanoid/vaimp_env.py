@@ -6,7 +6,6 @@ import torchvision.transforms as transforms
 from collections.abc import Sequence
 
 from isaaclab.sensors import RayCaster
-from isaaclab.utils.warp import raycast_mesh
 import isaaclab.utils.math as math_utils
 
 import numpy as np
@@ -55,47 +54,6 @@ class VAIMPEnv(AIMPEnv):
             self.terrain_type_map.append(sub_idx)
 
         self.terrain_type_map = torch.tensor(self.terrain_type_map, dtype=torch.int, device=self.device)
-
-        # Spawn points across each terrain tile, see compute_reset_positions
-        self.spawn_points = self.sample_spawn_points() if self.cfg.spawn_across_terrain else None
-
-    def sample_spawn_points(self) -> torch.Tensor:
-        """[rows, cols, spawn_points_per_tile, 3] spawn points in the world frame for every terrain tile.
-
-        Points are uniform within +-spawn_xy_range of the tile center. Their height is the highest terrain
-        point within spawn_footprint_radius (both feet), so that no foot starts inside a box or a slope.
-        """
-        mesh = RayCaster.meshes[self.cfg.height_scanner.mesh_prim_paths[0]]
-        origins = self.terrain.terrain_origins  # [rows, cols, 3]
-        rows, cols = origins.shape[:2]
-        k = self.cfg.spawn_points_per_tile
-        xy = origins[:, :, None, :2] + torch.empty(rows, cols, k, 2, device=self.device).uniform_(
-            -self.cfg.spawn_xy_range, self.cfg.spawn_xy_range
-        )
-        # footprint: center and a ring of 8 points
-        angles = torch.arange(8, device=self.device) * (2.0 * np.pi / 8)
-        ring = self.cfg.spawn_footprint_radius * torch.stack([torch.cos(angles), torch.sin(angles)], dim=-1)
-        footprint = torch.cat([torch.zeros(1, 2, device=self.device), ring])  # [9, 2]
-        starts = torch.zeros(rows, cols, k, len(footprint), 3, device=self.device)
-        starts[..., :2] = xy[..., None, :] + footprint
-        starts[..., 2] = 100.0
-        dirs = torch.zeros_like(starts)
-        dirs[..., 2] = -1.0
-        hits = raycast_mesh(starts.view(-1, 3), dirs.view(-1, 3), mesh)[0].view(starts.shape)
-        heights = hits[..., 2]
-        heights = torch.where(torch.isfinite(heights), heights, origins[:, :, None, None, 2].expand_as(heights))
-        return torch.cat([xy, heights.max(dim=-1, keepdim=True)[0]], dim=-1)
-
-    def compute_reset_positions(self, env_ids, default_positions, position_offsets):
-        if getattr(self, "spawn_points", None) is None:  # also before __init__ has built the table
-            return super().compute_reset_positions(env_ids, default_positions, position_offsets)
-        # a random precomputed point on the robot's terrain tile, standing height above its highest footprint point
-        levels = self.terrain.terrain_levels[env_ids]
-        types = self.terrain.terrain_types[env_ids]
-        choice = torch.randint(0, self.spawn_points.shape[2], (len(env_ids),), device=self.device)
-        positions = self.spawn_points[levels, types, choice].clone()
-        positions[:, 2] += default_positions[:, 2] + self.cfg.spawn_clearance
-        return positions
 
     def _setup_scene(self):
         super()._setup_scene()

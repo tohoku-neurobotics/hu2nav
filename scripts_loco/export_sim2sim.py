@@ -1,4 +1,4 @@
-"""Dump everything a MuJoCo replica of a VAIMP student (rotation, walk, run or wide walk) or, with --teacher, of a VAIMP
+"""Dump everything a MuJoCo replica of a VAIMP student (walk, run or wide walk) or, with --teacher, of a VAIMP
 teacher needs, plus an Isaac reference trace.
 
 Writes <out>/sim2sim_config.json (joint order, defaults, gains, scales, motion prim cfg) and
@@ -8,7 +8,7 @@ import argparse
 from isaaclab.app import AppLauncher
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", required=True); parser.add_argument("--out", required=True)
-parser.add_argument("--mode", choices=["walk", "run", "rotation", "walk_wide"], default="rotation")
+parser.add_argument("--mode", choices=["walk", "run", "walk_wide"], default="walk_wide")
 parser.add_argument("--teacher", action="store_true", help="the checkpoint is a teacher (OnPolicyRunner, height scan)")
 parser.add_argument("--vx", type=float, default=0.0); parser.add_argument("--wz", type=float, default=0.6); parser.add_argument("--steps", type=int, default=300)
 AppLauncher.add_app_launcher_args(parser)
@@ -22,7 +22,7 @@ from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
 from rsl_rl.runners import DistillationRunner, OnPolicyRunner
 import importlib.metadata as metadata
 
-TASK = {"rotation": "VAIMP-Rotation", "walk_wide": "VAIMP-WalkWide"}.get(args.mode, "VAIMP") + ("-v0" if args.teacher else "-Distill-v0")
+TASK = {"walk_wide": "VAIMP-WalkWide"}.get(args.mode, "VAIMP") + ("-v0" if args.teacher else "-Distill-v0")
 cfg = parse_env_cfg(TASK, device="cuda:0", num_envs=1)
 if args.mode == "run":
     cfg.motion_prim_cfg.motion_data_filenames = {"run_loop": "modified_run-hug.npz"}
@@ -79,7 +79,7 @@ print("[CONF]", json.dumps({k: conf[k] for k in ("joint_names", "actuators", "si
 
 
 def set_commands():
-    prim = torch.tensor([int(args.wz < 0) if args.mode == "rotation" else 0], device=e.device)
+    prim = torch.tensor([0], device=e.device)
     e.set_commands(torch.tensor([[args.vx, 0.0, args.wz]], device=e.device), prim)
 
 
