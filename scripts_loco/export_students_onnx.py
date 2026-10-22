@@ -1,12 +1,13 @@
-"""Export stateless TorchScript locomotion students to ONNX and check them against the TorchScript.
+"""Export locomotion students to ONNX and check them against the PyTorch model.
 
-The TorchScript students (logs/deploy/*/<name>_student_jit.pt) map (obs[1,D], h[L,1,H], c[L,1,H]) -> (action, h, c).
+The input is a stateless TorchScript student (logs/deploy/*/<name>_student_jit.pt), which maps
+(obs[1,D], h[L,1,H], c[L,1,H]) -> (action, h, c), or a distillation checkpoint (model_N.pt with student_state_dict).
 The ONNX copy keeps that interface: inputs obs, h_in, c_in; outputs actions, h_out, c_out (opset 17).
 The check runs 20 steps with random observations in onnxruntime, carrying the LSTM state forward
 (onnx.reference cannot be used: its LSTM does not produce the cell-state output).
 
 Usage (pairs of TorchScript input and ONNX output):
-    python scripts_loco/export_students_onnx.py walk_student_jit.pt walk_student.onnx [rotation_student_jit.pt rotation_student.onnx ...]
+    python scripts_loco/export_students_onnx.py walk_student_jit.pt walk_student.onnx [model_14999.pt student.onnx ...]
 """
 import sys
 
@@ -26,9 +27,19 @@ class Student(torch.nn.Module):
         return self.mlp(y[0]), h_n, c_n
 
 
+def zipfile_is_jit(path):
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        return any(n.endswith("/code/__torch__.py") or "/code/" in n for n in z.namelist())
+
+
 def export(src, dst):
-    m = torch.jit.load(src).eval()
-    sd = m.state_dict()
+    ckpt = torch.load(src, map_location="cpu", weights_only=False) if not zipfile_is_jit(src) else None
+    if ckpt is None:
+        m = torch.jit.load(src).eval()
+        sd = m.state_dict()
+    else:  # rsl-rl student: rnn.rnn.* (LSTM), mlp.* (actor head), distribution.* (unused at inference)
+        sd = {k.replace("rnn.rnn.", "rnn."): v for k, v in ckpt["student_state_dict"].items() if not k.startswith("distribution.")}
     obs_dim = sd["rnn.weight_ih_l0"].shape[1]
     hid = sd["rnn.weight_hh_l0"].shape[1]
     layers = sum(1 for k in sd if k.startswith("rnn.weight_ih_l"))
@@ -51,6 +62,8 @@ def export(src, dst):
     obs, h, c = torch.zeros(1, obs_dim), torch.zeros(layers, 1, hid), torch.zeros(layers, 1, hid)
     torch.onnx.export(Student(rnn, mlp).eval(), (obs, h, c), dst, input_names=["obs", "h_in", "c_in"],
                       output_names=["actions", "h_out", "c_out"], opset_version=17, dynamo=False)
+    if ckpt is not None:
+        m = Student(rnn, mlp).eval()
     onnx.checker.check_model(onnx.load(dst))
 
     sess = ort.InferenceSession(dst, providers=["CPUExecutionProvider"])
@@ -63,7 +76,7 @@ def export(src, dst):
         a_o, h_o, c_o = sess.run(None, {"obs": o.numpy(), "h_in": h.numpy(), "c_in": c.numpy()})
         err = max(err, np.abs(a_t.numpy() - a_o).max(), np.abs(h_t.numpy() - h_o).max(), np.abs(c_t.numpy() - c_o).max())
         h, c = h_t, c_t
-    print(f"{dst}: obs {obs_dim}, lstm {layers}x{hid}, actions {a_t.shape[-1]}, max |torchscript - onnx| = {err:.2e}")
+    print(f"{dst}: obs {obs_dim}, lstm {layers}x{hid}, actions {a_t.shape[-1]}, max |torch - onnx| = {err:.2e}")
 
 
 if __name__ == "__main__":

@@ -30,6 +30,9 @@ parser.add_argument("--max_time", type=float, default=None, help="Stop after thi
 parser.add_argument("--video", action="store_true", default=False, help="Record a video of robot 0.")
 parser.add_argument("--video_length", type=int, default=1400, help="Length of the recorded video (in policy steps).")
 parser.add_argument("--name", type=str, default=None, help="Output folder name (default: <terrain>).")
+parser.add_argument("--script", type=str, default="gaits", choices=["gaits", "turn"],
+                    help="Command sequence: gaits (as play_gaits.py) or turn (turning in place at several yaw rates, "
+                         "walk <-> turn switches), which also prints stepping statistics per segment.")
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
@@ -61,7 +64,8 @@ import humanoid.tasks  # noqa: F401
 N_LOCO = 10  # policy steps per command update, as per navigation step
 
 # (seconds, vx, wz), as in play_gaits.py
-SCRIPT = [
+SCRIPTS = {}
+SCRIPTS["gaits"] = [
     (2.0, 0.0, 0.0),
     (4.0, 0.5, 0.0),
     (4.0, 0.5, 0.5),
@@ -71,15 +75,38 @@ SCRIPT = [
     (4.0, 0.3, -0.5),
     (2.0, 0.0, 0.0),
 ]
+# turning in place at increasing yaw rates both ways (up to the navigation policy's 0.7 rad/s limit), then switches between walking and turning in place
+SCRIPTS["turn"] = [
+    (2.0, 0.0, 0.0),
+    (4.0, 0.0, 0.3),
+    (4.0, 0.0, 0.5),
+    (4.0, 0.0, 0.7),
+    (2.0, 0.0, 0.0),
+    (4.0, 0.0, -0.3),
+    (4.0, 0.0, -0.5),
+    (4.0, 0.0, -0.7),
+    (2.0, 0.0, 0.0),
+    (3.0, 0.5, 0.0),
+    (3.0, 0.0, 0.6),
+    (3.0, 0.5, 0.0),
+    (3.0, 0.0, -0.6),
+    (2.0, 0.0, 0.0),
+]
+SCRIPT = SCRIPTS[args_cli.script]
+
+
+def script_segment(t):
+    """Index and (vx, wz) of the script segment at time t."""
+    t = t % sum(d for d, _, _ in SCRIPT)
+    for i, (duration, vx, wz) in enumerate(SCRIPT):
+        if t < duration:
+            return i, vx, wz
+        t -= duration
+    return len(SCRIPT) - 1, 0.0, 0.0
 
 
 def script_commands(t):
-    t = t % sum(d for d, _, _ in SCRIPT)
-    for duration, vx, wz in SCRIPT:
-        if t < duration:
-            return vx, wz
-        t -= duration
-    return 0.0, 0.0
+    return script_segment(t)[1:]
 
 
 @hydra_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
@@ -99,7 +126,16 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
     # render every policy step and follow robot 0
     env_cfg.sim.render_interval = env_cfg.decimation
     env_cfg.viewer = ViewerCfg(eye=(2.5, 2.5, 1.5), lookat=(0.0, 0.0, 0.0), origin_type="asset_root",
-                               env_index=0, asset_name="robot")
+                               env_index=0, asset_name="robot", resolution=(960, 540))
+    # GPU PhysX buffers sized for a few robots (the defaults are for thousands), to fit next to a training run
+    physx = env_cfg.sim.physx
+    physx.gpu_max_rigid_contact_count = 2**20
+    physx.gpu_max_rigid_patch_count = 2**16
+    physx.gpu_found_lost_pairs_capacity = 2**18
+    physx.gpu_found_lost_aggregate_pairs_capacity = 2**20
+    physx.gpu_total_aggregate_pairs_capacity = 2**18
+    physx.gpu_heap_capacity = 2**24
+    physx.gpu_temp_buffer_capacity = 2**22
     env_cfg.terrain.terrain_generator = copy.deepcopy(env_cfg.terrain.terrain_generator)
     gen = env_cfg.terrain.terrain_generator
     if args_cli.terrain == "flat":
@@ -135,6 +171,26 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
     prim = torch.zeros(u.num_envs, dtype=torch.long, device=device)
     obs = env.get_observations()
     step, n_falls = 0, 0
+    # stepping statistics per script segment, over all robots: steps (touchdowns) per foot, mean air time of these
+    # swings, mean peak foot lift above its touchdown height, mean horizontal foot speed while in contact (slip)
+    feet = u.feet_link_ids
+    stats = None
+    seg = -1
+
+    def report(seg, st):
+        if st is None or seg < 0:
+            return
+        _, vx_s, wz_s = SCRIPT[seg]
+        dur = SCRIPT[seg][0]
+        n = st["steps"].sum(0) / u.num_envs  # per foot
+        air = st["air"].sum(0) / st["steps"].sum(0).clamp(min=1)
+        lift = st["lift"].sum(0) / st["steps"].sum(0).clamp(min=1)
+        slip = st["slip"] / st["contact"].clamp(min=1)
+        yaw = st["wz"] / st["n"]
+        print(f"[segment vx={vx_s:.1f} wz={wz_s:+.1f}, {dur:.0f}s] measured wz {yaw:+.2f} | steps L/R {n[0]:.1f}/{n[1]:.1f}"
+              f" | air time L/R {air[0]:.2f}/{air[1]:.2f}s | lift L/R {100 * lift[0]:.1f}/{100 * lift[1]:.1f}cm"
+              f" | contact slip L/R {100 * slip[0]:.1f}/{100 * slip[1]:.1f}cm/s", flush=True)
+
     while simulation_app.is_running():
         t = step * dt
         with torch.inference_mode():
@@ -144,6 +200,30 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
                 obs = env.get_observations()
             obs, _, dones, extras = env.step(policy(obs))
         n_falls += int((dones.bool() & ~extras["time_outs"].bool()).sum().item())
+        if args_cli.script == "turn":
+            i = script_segment(t)[0]
+            if i != seg:
+                report(seg, stats)
+                seg = i
+                z0 = torch.zeros(u.num_envs, 2, device=device)
+                stats = {"steps": z0.clone(), "air": z0.clone(), "lift": z0.clone(), "slip": torch.zeros(2, device=device),
+                         "contact": torch.zeros(2, device=device), "wz": 0.0, "n": 0,
+                         "z_td": robot.data.body_pos_w[:, feet, 2].clone(), "z_max": robot.data.body_pos_w[:, feet, 2].clone()}
+            sensor = u.contact_sensor
+            contact = sensor.data.current_contact_time[:, u.feet_ids] > 0.0
+            first = sensor.compute_first_contact(dt)[:, u.feet_ids]
+            z = robot.data.body_pos_w[:, feet, 2]
+            stats["z_max"] = torch.where(contact, stats["z_max"], torch.maximum(stats["z_max"], z))
+            stats["steps"] += first
+            stats["air"] += sensor.data.last_air_time[:, u.feet_ids] * first
+            stats["lift"] += (stats["z_max"] - stats["z_td"]).clamp(min=0.0) * first
+            stats["z_td"] = torch.where(contact, z, stats["z_td"])
+            stats["z_max"] = torch.where(contact, z, stats["z_max"])
+            speed = torch.norm(robot.data.body_lin_vel_w[:, feet, :2], dim=-1)
+            stats["slip"] += (speed * contact).sum(0)
+            stats["contact"] += contact.sum(0)
+            stats["wz"] += robot.data.root_ang_vel_b[:, 2].mean().item()
+            stats["n"] += 1
         if step % int(round(1.0 / dt)) == 0:  # status of robot 0 once per second
             print(f"[t={t:6.1f}s] command vx={vx:4.2f} wz={wz:+5.2f} | robot 0 measured "
                   f"vx={robot.data.root_lin_vel_b[0, 0].item():+5.2f} wz={robot.data.root_ang_vel_b[0, 2].item():+5.2f} | "
@@ -153,6 +233,8 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             break
         if args_cli.max_time is not None and step * dt >= args_cli.max_time:
             break
+    if args_cli.script == "turn":
+        report(seg, stats)
     print(f"[INFO] {step} steps, falls (all robots) {n_falls}", flush=True)
     env.close()
 
