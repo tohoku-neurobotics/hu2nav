@@ -152,6 +152,8 @@ class AIMPEnvCfg(G1FlatEnvCfg):
     # command (at least curriculum_min_walking_fraction), for command mixes with turning in place
     curriculum_by_walking_time = False
     curriculum_min_walking_fraction = 0.5
+    # scales the walked distance needed to move up a terrain level, e.g. for a lower top speed
+    curriculum_distance_scale = 1.0
     # Turning-aware imitation: straight-line references (walk, run) leave turning to the yaw rate reward, and
     # turning needs some joints to leave the reference. Their imitation error is scaled by
     # 1 - relax * min(|wz command| / imitation_turn_relax_full_wz, 1). {joint name regex: relax in [0, 1]};

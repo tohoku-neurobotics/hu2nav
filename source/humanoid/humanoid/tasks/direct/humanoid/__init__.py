@@ -209,6 +209,28 @@ gym.register(
     },
 )
 
+# wide walk restricted to the navigation commands (up to 0.6 m/s, 0.8 rad/s): teacher fine-tuning with symmetry, student.
+# Play with VAIMP-WalkWide-Play-v0 / VAIMP-WalkWide-Distill-Play-v0.
+gym.register(
+    id="VAIMP-WalkWideNav-Sym-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideNavEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWideSymPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkWideNav-Distill-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideNavDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1WalkWideDistillationRunnerRecurrentCfg",
+    },
+)
+
 # Navigation with the frozen run student
 gym.register(
     id="VAIMP-Nav-Run-Distill-v0",

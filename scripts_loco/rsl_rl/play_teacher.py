@@ -1,5 +1,6 @@
-"""Play a locomotion teacher (privileged height scan, rsl-rl OnPolicyRunner checkpoint) in Isaac Sim with a scripted
-command sequence, optionally recording a video that follows robot 0.
+"""Play a locomotion teacher (privileged height scan, rsl-rl OnPolicyRunner checkpoint) or, with --student, a student
+(distillation checkpoint) in Isaac Sim with a scripted command sequence, optionally recording a video that follows
+robot 0.
 
 The commands (vx, wz) are set on every robot every N_LOCO = 10 policy steps (5 Hz), as from the navigation policy,
 and repeat the play_gaits.py script: stand, walk, walk and turn, turn in place both ways, faster, stop.
@@ -19,7 +20,10 @@ from isaaclab.app import AppLauncher
 import cli_args  # isort: skip
 
 parser = argparse.ArgumentParser(description="Play a locomotion teacher with scripted commands.")
-parser.add_argument("--task", type=str, default="VAIMP-WalkWide-Play-v0", help="Play task of the teacher.")
+parser.add_argument("--task", type=str, default=None,
+                    help="Play task (default: VAIMP-WalkWide-Play-v0, with --student VAIMP-WalkWide-Distill-Play-v0).")
+parser.add_argument("--student", action="store_true", default=False,
+                    help="The checkpoint is a student (rsl-rl DistillationRunner, recurrent).")
 parser.add_argument("--terrain", type=str, default="rough",
                     help="rough (training terrains), flat, or one training sub-terrain, e.g. boxes, hf_pyramid_slope.")
 parser.add_argument("--difficulty", type=float, nargs=2, default=None,
@@ -30,12 +34,15 @@ parser.add_argument("--max_time", type=float, default=None, help="Stop after thi
 parser.add_argument("--video", action="store_true", default=False, help="Record a video of robot 0.")
 parser.add_argument("--video_length", type=int, default=1400, help="Length of the recorded video (in policy steps).")
 parser.add_argument("--name", type=str, default=None, help="Output folder name (default: <terrain>).")
-parser.add_argument("--script", type=str, default="gaits", choices=["gaits", "turn"],
-                    help="Command sequence: gaits (as play_gaits.py) or turn (turning in place at several yaw rates, "
-                         "walk <-> turn switches), which also prints stepping statistics per segment.")
+parser.add_argument("--script", type=str, default="gaits", choices=["gaits", "turn", "walkturn", "nav"],
+                    help="Command sequence: gaits (as play_gaits.py), turn (turning in place at several yaw rates, "
+                         "walk <-> turn switches) or walkturn (walking and turning at once, up to 1.0 m/s and 1.0 "
+                         "rad/s) or nav (up to 0.5 m/s and 0.7 rad/s); turn, walkturn and nav also print stepping and feet crossing statistics per segment.")
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
+if args_cli.task is None:
+    args_cli.task = "VAIMP-WalkWide-Distill-Play-v0" if args_cli.student else "VAIMP-WalkWide-Play-v0"
 if args_cli.video:
     args_cli.enable_cameras = True
 sys.argv = [sys.argv[0]] + hydra_args
@@ -50,7 +57,7 @@ import importlib.metadata as metadata
 
 import gymnasium as gym
 import torch
-from rsl_rl.runners import OnPolicyRunner
+from rsl_rl.runners import DistillationRunner, OnPolicyRunner
 
 import isaaclab.terrains as terrain_gen
 from isaaclab.envs import DirectRLEnvCfg, ViewerCfg
@@ -92,6 +99,14 @@ SCRIPTS["turn"] = [
     (3.0, 0.0, -0.6),
     (2.0, 0.0, 0.0),
 ]
+# walking while turning both ways, at increasing speeds and yaw rates
+SCRIPTS["walkturn"] = [(2.0, 0.0, 0.0), (2.0, 0.5, 0.0)] + [
+    (4.0, vx, sign * wz) for vx, wz in ((0.3, 0.7), (0.6, 0.7), (1.0, 0.7), (0.6, 1.0), (1.0, 1.0)) for sign in (1, -1)
+] + [(2.0, 0.0, 0.0)]
+# the navigation envelope: up to 0.5 m/s forward and 0.7 rad/s yaw, both ways
+SCRIPTS["nav"] = [(2.0, 0.0, 0.0)] + [
+    (3.0, vx, sign * wz) for vx in (0.2, 0.35, 0.5) for wz in (0.35, 0.7) for sign in (1, -1)
+] + [(2.0, 0.0, 0.0)]
 SCRIPT = SCRIPTS[args_cli.script]
 
 
@@ -161,10 +176,11 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
     u = env.unwrapped
 
-    runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
+    runner_class = DistillationRunner if args_cli.student else OnPolicyRunner
+    runner = runner_class(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
     runner.load(args_cli.checkpoint)
     policy = runner.get_inference_policy(device=device)
-    print(f"[INFO] Loaded teacher {args_cli.checkpoint}")
+    print(f"[INFO] Loaded {'student' if args_cli.student else 'teacher'} {args_cli.checkpoint}")
 
     robot = u.robot
     dt = u.step_dt
@@ -172,8 +188,11 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
     obs = env.get_observations()
     step, n_falls = 0, 0
     # stepping statistics per script segment, over all robots: steps (touchdowns) per foot, mean air time of these
-    # swings, mean peak foot lift above its touchdown height, mean horizontal foot speed while in contact (slip)
+    # swings, mean peak foot lift above its touchdown height, mean horizontal foot speed while in contact (slip);
+    # feet crossing: lateral distance of the left foot from the right one in the heading frame (nominal ~0.33 m,
+    # negative = legs crossed), mean over robots of its minimum, share of time below 0.10 m, falls
     feet = u.feet_link_ids
+    print(f"[INFO] feet (L, R): {[robot.body_names[i] for i in feet]}")
     stats = None
     seg = -1
 
@@ -187,9 +206,13 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
         lift = st["lift"].sum(0) / st["steps"].sum(0).clamp(min=1)
         slip = st["slip"] / st["contact"].clamp(min=1)
         yaw = st["wz"] / st["n"]
-        print(f"[segment vx={vx_s:.1f} wz={wz_s:+.1f}, {dur:.0f}s] measured wz {yaw:+.2f} | steps L/R {n[0]:.1f}/{n[1]:.1f}"
+        speed = st["vx"] / st["n"]
+        print(f"[segment vx={vx_s:.1f} wz={wz_s:+.1f}, {dur:.0f}s] measured vx {speed:+.2f} wz {yaw:+.2f}"
+              f" | steps L/R {n[0]:.1f}/{n[1]:.1f}"
               f" | air time L/R {air[0]:.2f}/{air[1]:.2f}s | lift L/R {100 * lift[0]:.1f}/{100 * lift[1]:.1f}cm"
-              f" | contact slip L/R {100 * slip[0]:.1f}/{100 * slip[1]:.1f}cm/s", flush=True)
+              f" | contact slip L/R {100 * slip[0]:.1f}/{100 * slip[1]:.1f}cm/s"
+              f" | feet lateral min {100 * st['lat_min'].mean().item():.1f}cm, <10cm {100 * st['narrow'] / st['n']:.1f}%"
+              f", crossed {100 * st['crossed'] / st['n']:.1f}% | falls {st['falls']}", flush=True)
 
     while simulation_app.is_running():
         t = step * dt
@@ -199,15 +222,19 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
                 u.set_commands(torch.tensor([[vx, 0.0, wz]], device=device).repeat(u.num_envs, 1), prim)
                 obs = env.get_observations()
             obs, _, dones, extras = env.step(policy(obs))
-        n_falls += int((dones.bool() & ~extras["time_outs"].bool()).sum().item())
-        if args_cli.script == "turn":
+            if args_cli.student:
+                policy.reset(dones.bool())
+        fell = dones.bool() & ~extras["time_outs"].bool()
+        n_falls += int(fell.sum().item())
+        if args_cli.script in ("turn", "walkturn", "nav"):
             i = script_segment(t)[0]
             if i != seg:
                 report(seg, stats)
                 seg = i
                 z0 = torch.zeros(u.num_envs, 2, device=device)
                 stats = {"steps": z0.clone(), "air": z0.clone(), "lift": z0.clone(), "slip": torch.zeros(2, device=device),
-                         "contact": torch.zeros(2, device=device), "wz": 0.0, "n": 0,
+                         "contact": torch.zeros(2, device=device), "wz": 0.0, "vx": 0.0, "n": 0,
+                         "lat_min": torch.full((u.num_envs,), 1.0, device=device), "narrow": 0.0, "crossed": 0.0, "falls": 0,
                          "z_td": robot.data.body_pos_w[:, feet, 2].clone(), "z_max": robot.data.body_pos_w[:, feet, 2].clone()}
             sensor = u.contact_sensor
             contact = sensor.data.current_contact_time[:, u.feet_ids] > 0.0
@@ -223,6 +250,15 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             stats["slip"] += (speed * contact).sum(0)
             stats["contact"] += contact.sum(0)
             stats["wz"] += robot.data.root_ang_vel_b[:, 2].mean().item()
+            stats["vx"] += robot.data.root_lin_vel_b[:, 0].mean().item()
+            d = robot.data.body_pos_w[:, feet[0], :2] - robot.data.body_pos_w[:, feet[1], :2]  # left - right
+            h = robot.data.heading_w
+            lateral = -torch.sin(h) * d[:, 0] + torch.cos(h) * d[:, 1]
+            lateral = torch.where(fell, torch.ones_like(lateral), lateral)  # just reset: not a crossing
+            stats["lat_min"] = torch.minimum(stats["lat_min"], lateral)
+            stats["narrow"] += (lateral < 0.10).float().mean().item()
+            stats["crossed"] += (lateral < 0.0).float().mean().item()
+            stats["falls"] += int(fell.sum().item())
             stats["n"] += 1
         if step % int(round(1.0 / dt)) == 0:  # status of robot 0 once per second
             print(f"[t={t:6.1f}s] command vx={vx:4.2f} wz={wz:+5.2f} | robot 0 measured "
@@ -233,7 +269,7 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             break
         if args_cli.max_time is not None and step * dt >= args_cli.max_time:
             break
-    if args_cli.script == "turn":
+    if args_cli.script in ("turn", "walkturn", "nav"):
         report(seg, stats)
     print(f"[INFO] {step} steps, falls (all robots) {n_falls}", flush=True)
     env.close()

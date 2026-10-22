@@ -515,6 +515,17 @@ def configure_walk_wide(cfg):
     cfg.curriculum_by_walking_time = True
 
 
+def configure_walk_wide_nav(cfg):
+    """The wide walk restricted to the navigation commands (up to 0.5 m/s forward, 0.7 rad/s yaw) with a small margin.
+
+    The walked distance for moving up a terrain level shrinks with the top speed.
+    """
+    configure_walk_wide(cfg)
+    cfg.commands.lin_vel_x_ranges = (0.0, 0.6)
+    cfg.commands.ang_vel_z_ranges = (-0.8, 0.8)
+    cfg.curriculum_distance_scale = 0.6
+
+
 @configclass
 class VAIMPWalkWideEnvCfg(VAIMPEnvCfg):
     def __post_init__(self):
@@ -541,3 +552,17 @@ class VAIMPWalkWideDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
     def __post_init__(self):
         super().__post_init__()
         configure_walk_wide(self)
+
+
+@configclass
+class VAIMPWalkWideNavEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide_nav(self)
+
+
+@configclass
+class VAIMPWalkWideNavDistillEnvCfg(VAIMPDistillEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide_nav(self)

@@ -379,7 +379,7 @@ class AIMPEnv(G1Env):
         walking = self.walking_steps[env_ids] / torch.clamp(self.episode_steps[env_ids], min=1.0)
         walking = torch.clamp(walking, min=self.cfg.curriculum_min_walking_fraction)
 
-        move_up = distance > self.terrain.cfg.terrain_generator.size[0] / 2 * walking
+        move_up = distance > self.terrain.cfg.terrain_generator.size[0] / 2 * walking * self.cfg.curriculum_distance_scale
         move_down = distance < torch.norm(self.commands[env_ids, :2], dim=1) * self.max_episode_length_s * 0.5 * walking
         move_down *= ~move_up
 
