@@ -177,6 +177,31 @@ class VAIMPEnvCfg(AIMPEnvCfg):
     feet_at_edge_reward_scale = -15.0
     cheat_reward_scale = -2.0
     airborne_reward_scale = -1.0
+    # Swing foot height: squared shortfall of the sole below feet_swing_height_target (m) above the terrain under the
+    # foot, weighted by tanh(2 |foot horizontal speed|) so that planted feet are not penalized; 0 disables
+    feet_swing_height_reward_scale = 0.0
+    feet_swing_height_target = 0.08
+    # heel and toe contact spheres of the ankle roll link (G1 MJCF): centres in the link frame and radius; flat on the
+    # ground the link origin is 0.05 m above the sole
+    feet_sole_points = [[-0.05, 0.025, -0.03], [-0.05, -0.025, -0.03], [0.12, 0.03, -0.03], [0.12, -0.03, -0.03]]
+    feet_sole_radius = 0.02
+    # Swing foot reference: squared shortfall of the sole below the reference foot clearance at the current phase
+    # (references annotated by scripts_loco/add_reference_feet_clearance.py); 0 disables
+    feet_swing_reference_reward_scale = 0.0
+    # Feet flat: squared sine of the tilt of each foot in contact (sin^2 15 deg = 0.067); 0 disables
+    feet_flat_reward_scale = 0.0
+
+    # Training schedule by PPO iteration (VAIMPEnv._apply_schedule), None disables. From schedule_nav_iteration the
+    # commands are narrowed to schedule_nav_commands (lin_vel_x_ranges, ang_vel_z_ranges) and the curriculum distance
+    # to schedule_nav_curriculum_distance_scale; schedule_ramp_targets (reward scale name -> value) are interpolated
+    # linearly from their configured values over schedule_ramp_iterations (start, end)
+    schedule_nav_iteration = None
+    schedule_nav_commands = None
+    schedule_nav_curriculum_distance_scale = None
+    schedule_ramp_iterations = None
+    schedule_ramp_targets = None
+    # environment steps per PPO iteration (num_steps_per_env); train.py sets it with the resumed iteration
+    schedule_steps_per_iteration = 48
 
     # x-axis linear velocity command limits (m/s)
     scaled_lin_vel_x_command_limits = [0.0, 1.5]
@@ -554,6 +579,94 @@ class VAIMPWalkWideDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
         configure_walk_wide(self)
 
 
+def configure_walk_wide_nav_lift(cfg):
+    """configure_walk_wide_nav against two hardware problems of the first navigation student (model_11040): the foot on
+    the turning side pivots instead of stepping when turning in place (lift < 2 cm, the other foot 4-7 cm), and the body
+    leans back 5-8 deg when walking.
+    - feet_swing_reference: each foot has to rise as high as the reference foot at the current phase. The reference keeps
+      stepping when turning in place, but no other term asks for it there (the air time reward needs a forward command).
+    - flat_orientation -2 -> -100: a 6 deg lean cost 0.02 per second, now about 1.1 (imitation gives up to 6).
+    - feet_flat -20: the first teacher with the swing reward (2026-10-23_08-41-55, model_24996) stood on its toes,
+      heels 12-18 deg up for 70-95% of the stance, as the swing reward then measured the foot height at the ankle,
+      which a raised heel lifts; it now takes the lowest toe or heel point. A 15 deg tilt costs about 1.3 per second
+      per foot, the reference's stance tilt of about 5 deg 0.15.
+    - feet_swing_reference -1000 -> -300 with the corrected sole height: at -1000 the fine-tune from model_24996
+      (2026-10-23_13-16-54, stopped at 25920) marched, lifting the feet 11-20 cm (reference 7.8 cm) with 0.4-0.6 s
+      swings, walking 0.3-0.4 m/s at a 0.5 command and turning ~1.0 rad/s at 0.7.
+    """
+    configure_walk_wide_nav(cfg)
+    cfg.feet_swing_reference_reward_scale = -300.0
+    cfg.flat_orientation_reward_scale = -100.0
+    cfg.feet_flat_reward_scale = -20.0
+
+
+@configclass
+class VAIMPNavWalkWideDistillEnvCfg(VAIMPNavDistillEnvCfg):
+    """Navigation env for the frozen wide-walk student (VAIMP-WalkWideNavLift-Distill-v0), commanded up to 0.5 m/s
+    forward and 0.7 rad/s yaw by the navigation policy.
+
+    Motion primitive: 0 walk_wide. The navigation loop sets commands through AIMPEnv.set_commands.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide_nav_lift(self)
+
+
+def configure_walk_wide_nav_schedule(cfg):
+    """The staged training of the navigation teacher (2026-10-23_14-35-09_walk_wide_nav_flat_teacher, model_26995) in a
+    single run from scratch, 22000 iterations, keeping the yaw rate commands at +-1.0 rad/s throughout (the navigation
+    policy turns up to 1.0 rad/s):
+    - 0-15000: configure_walk_wide, commands 0-1.0 m/s and +-1.0 rad/s, upright -2, no swing reference or flat-foot
+      penalty (stages 1-2: walk_wide_teacher_curriculum, 15000 iterations there and 10000 here, and walk_wide_teacher_sym;
+      symmetry is on from the start here)
+    - 15000: forward commands narrowed to 0-0.6 m/s (yaw rate still +-1.0 rad/s), curriculum distance 0.6 (stage 3,
+      configure_walk_wide_nav narrowed the yaw rate to +-0.8 rad/s as well)
+    - 17000-19000: swing reference 0 -> -300, upright -2 -> -100, feet flat 0 -> -20 linearly (stages 4-5,
+      configure_walk_wide_nav_lift), held until the end
+    Trained from scratch with all of these from the first iteration (2026-10-23_21-34-57_walk_wide_nav_flat_scratch_teacher,
+    15000 iterations) the teacher brought the feet within 4-7 cm when walking and turning at 0.7 rad/s, drifted forward
+    0.11-0.16 m/s when turning in place and walked 0.32-0.36 m/s at a 0.5 command.
+    """
+    configure_walk_wide(cfg)
+    cfg.commands.lin_vel_x_ranges = (0.0, 1.0)
+    cfg.commands.ang_vel_z_ranges = (-1.0, 1.0)
+    cfg.curriculum_distance_scale = 1.0
+    cfg.feet_swing_reference_reward_scale = 0.0
+    cfg.flat_orientation_reward_scale = -2.0
+    cfg.feet_flat_reward_scale = 0.0
+    cfg.schedule_nav_iteration = 15000
+    cfg.schedule_nav_commands = {"lin_vel_x_ranges": (0.0, 0.6), "ang_vel_z_ranges": (-1.0, 1.0)}
+    cfg.schedule_nav_curriculum_distance_scale = 0.6
+    cfg.schedule_ramp_iterations = (17000, 19000)
+    cfg.schedule_ramp_targets = {
+        "feet_swing_reference_reward_scale": -300.0,
+        "flat_orientation_reward_scale": -100.0,
+        "feet_flat_reward_scale": -20.0,
+    }
+
+
+@configclass
+class VAIMPWalkWideNavScheduleEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide_nav_schedule(self)
+
+
+@configclass
+class VAIMPWalkWideNavLiftEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide_nav_lift(self)
+
+
+@configclass
+class VAIMPWalkWideNavLiftDistillEnvCfg(VAIMPDistillEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_walk_wide_nav_lift(self)
+
+
 @configclass
 class VAIMPWalkWideNavEnvCfg(VAIMPEnvCfg):
     def __post_init__(self):
@@ -566,3 +679,142 @@ class VAIMPWalkWideNavDistillEnvCfg(VAIMPDistillEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         configure_walk_wide_nav(self)
+
+
+def configure_mummy(cfg):
+    """Mummy walk (slow wide-stance steps) with the settings of the wide walk, commands up to 0.5 m/s (about the
+    fastest the reference walks, at its highest frequency) and 1.0 rad/s.
+
+    Reference resampled_mummy_walk_sym.npz: the mean gait cycle of modified_mummy_walk.npz, left/right symmetric
+    (scripts_loco/make_symmetric_reference.py), 0.35 m/s at the middle frequency bin, feet 0.37-0.40 m apart.
+    """
+    configure_walk_wide(cfg)
+    cfg.commands.lin_vel_x_ranges = (0.0, 0.5)
+    cfg.commands.ang_vel_z_ranges = (-1.0, 1.0)
+    cfg.curriculum_distance_scale = 0.5
+    cfg.motion_prim_cfg.motion_data_filenames = {
+        "mummy": "resampled_mummy_walk_sym.npz",
+    }
+    cfg.motion_prim_cfg.motion_data_vel = {
+        "mummy": 1.0,
+    }
+
+
+@configclass
+class VAIMPMummyEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy(self)
+
+
+@configclass
+class VAIMPMummyDistillEnvCfg(VAIMPDistillEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy(self)
+
+
+@configclass
+class VAIMPMummyEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy(self)
+
+
+@configclass
+class VAIMPMummyDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy(self)
+
+
+def configure_mummy_original(cfg):
+    """Baseline for configure_mummy: the original reference modified_mummy_walk.npz as is (a loop of 5 gait cycles,
+    not left/right symmetric, feet 0.30-0.44 m apart)."""
+    configure_mummy(cfg)
+    cfg.motion_prim_cfg.motion_data_filenames = {
+        "mummy": "modified_mummy_walk.npz",
+    }
+
+
+@configclass
+class VAIMPMummyOriginalEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy_original(self)
+
+
+@configclass
+class VAIMPMummyOriginalEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy_original(self)
+
+
+def configure_mummy_high(cfg):
+    """configure_mummy with the swing foot raised in the reference: resampled_mummy_walk_sym_high.npz
+    (scripts_loco/make_raised_swing_reference.py), swing foot peak 8 cm above the stance foot instead of 4 cm; the
+    teachers on the plain mummy reference drag their feet."""
+    configure_mummy(cfg)
+    cfg.motion_prim_cfg.motion_data_filenames = {
+        "mummy": "resampled_mummy_walk_sym_high.npz",
+    }
+
+
+@configclass
+class VAIMPMummyHighEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy_high(self)
+
+
+@configclass
+class VAIMPMummyHighEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy_high(self)
+
+
+def configure_mummy_fast(cfg):
+    """configure_mummy_high with commands up to 1.0 m/s and 1.0 rad/s. The reference walks 0.23-0.71 m/s over its
+    frequency bins, so above about 0.7 m/s the policy has to take longer steps than the reference."""
+    configure_mummy_high(cfg)
+    cfg.commands.lin_vel_x_ranges = (0.0, 1.0)
+    cfg.commands.ang_vel_z_ranges = (-1.0, 1.0)
+    cfg.curriculum_distance_scale = 1.0
+
+
+@configclass
+class VAIMPMummyFastEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy_fast(self)
+
+
+@configclass
+class VAIMPMummyFastEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy_fast(self)
+
+
+def configure_mummy_swing(cfg):
+    """configure_mummy (reference unchanged) with the swing foot height penalty: a foot moving below 8 cm costs
+    feet_swing_height_reward_scale * shortfall^2 * tanh(2 speed), about -2.4 per second for a foot dragged at 0.5 m/s."""
+    configure_mummy(cfg)
+    cfg.feet_swing_height_reward_scale = -500.0
+    cfg.feet_swing_height_target = 0.08
+
+
+@configclass
+class VAIMPMummySwingEnvCfg(VAIMPEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy_swing(self)
+
+
+@configclass
+class VAIMPMummySwingEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_mummy_swing(self)

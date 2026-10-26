@@ -182,3 +182,10 @@ class VAIMPWalkWideSymPPORunnerCfg(VAIMPWalkWidePPORunnerCfg):
             data_augmentation_func=aimp_symmetry.data_augmentation_func,
         ),
     )
+
+
+@configclass
+class VAIMPMummyPPORunnerCfg(VAIMPWalkWidePPORunnerCfg):
+    """Mummy walk teacher, trained from scratch (without symmetry augmentation)."""
+
+    experiment_name = "vaimp_mummy"

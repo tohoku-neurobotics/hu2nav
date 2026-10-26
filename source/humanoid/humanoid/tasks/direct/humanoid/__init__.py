@@ -231,6 +231,165 @@ gym.register(
     },
 )
 
+# The navigation wide walk with the reference swing reward (turning in place) and a stronger upright penalty, resumed
+# from the navigation teacher; play with VAIMP-WalkWide-Play-v0 / VAIMP-WalkWide-Distill-Play-v0
+gym.register(
+    id="VAIMP-WalkWideNavLift-Sym-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideNavLiftEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWideSymPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkWideNavLift-Distill-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideNavLiftDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1WalkWideDistillationRunnerRecurrentCfg",
+    },
+)
+
+# The staged navigation teacher (forward commands narrowed to 0.6 m/s at 15000, yaw rate +-1.0 rad/s throughout, gait
+# penalties ramped in at 17000-19000) in one run from
+# scratch with symmetry, 22000 iterations; distill with VAIMP-WalkWideNavLift-Distill-v0
+gym.register(
+    id="VAIMP-WalkWideNavSchedule-Sym-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideNavScheduleEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWideSymPPORunnerCfg",
+    },
+)
+
+# Symmetric mummy walk (resampled_mummy_walk_sym.npz), commands up to 0.5 m/s and 1.0 rad/s, teacher and student
+gym.register(
+    id="VAIMP-Mummy-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-Mummy-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-Mummy-Distill-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1MummyDistillationRunnerRecurrentCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-Mummy-Distill-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyDistillEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1MummyDistillationRunnerRecurrentCfg",
+    },
+)
+
+# baseline: the mummy walk teacher with the original, unsymmetrized reference (modified_mummy_walk.npz)
+gym.register(
+    id="VAIMP-MummyOriginal-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyOriginalEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-MummyOriginal-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyOriginalEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
+# the mummy walk teacher against foot dragging: swing foot raised in the reference (High) or a swing foot height
+# penalty (Swing)
+gym.register(
+    id="VAIMP-MummyHigh-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyHighEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-MummyHigh-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyHighEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-MummyFast-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyFastEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-MummyFast-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummyFastEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-MummySwing-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummySwingEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-MummySwing-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPMummySwingEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPMummyPPORunnerCfg",
+    },
+)
+
 # Navigation with the frozen run student
 gym.register(
     id="VAIMP-Nav-Run-Distill-v0",
@@ -238,6 +397,17 @@ gym.register(
     disable_env_checker=True,
     kwargs={
         "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPNavRunDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughNavDistillationRunnerRecurrentCfg",
+    },
+)
+
+# Navigation with the frozen wide-walk student
+gym.register(
+    id="VAIMP-Nav-WalkWide-Distill-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPNavWalkWideDistillEnvCfg",
         "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughNavDistillationRunnerRecurrentCfg",
     },
 )

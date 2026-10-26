@@ -22,8 +22,8 @@ parser.add_argument("--video", action="store_true", default=False, help="Record 
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=128, help="Number of environments to simulate.")
-# VAIMP-Nav-Run-Distill-v0: run student
-parser.add_argument("--task", type=str, default="VAIMP-Nav-Run-Distill-v0", help="Name of task, w/o Distill.")
+# VAIMP-Nav-Run-Distill-v0: run student, VAIMP-Nav-WalkWide-Distill-v0: wide-walk student
+parser.add_argument("--task", type=str, default="VAIMP-Nav-WalkWide-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=True, help="Load pre-trained navigation policy as warm-start.")
@@ -180,13 +180,15 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         env_loco = gym.wrappers.RecordVideo(env_loco, **video_kwargs)
 
     env_loco = LocoEnvWrapper(env_loco, clip_actions=agent_cfg.clip_actions)
-    # the frozen run student, it turns in place without feet collision
-    teacher_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_distill")
+    # the frozen wide-walk student, it turns in place without feet collision (the run student: "vaimp_distill")
+    teacher_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_walk_wide_distill")
    
     # *************** keep this checkpoint and do not remove ***********************
     # teacher_student_load_run = '2026-05-02_10-50-02'
     # teacher_student_load_checkpoint = 'model_11600.pt'  # walk original
-    teacher_student_load_run = '2026-10-01_15-28-35_run'  # run with turning-aware imitation
+    # teacher_student_load_run = '2026-10-01_15-28-35_run'  # run with turning-aware imitation
+    # teacher_student_load_checkpoint = 'model_14999.pt'
+    teacher_student_load_run = '2026-10-23_17-22-18_walk_wide_nav_flat_student'  # wide walk, up to 0.5 m/s, 0.7 rad/s
     teacher_student_load_checkpoint = 'model_14999.pt'
     # *************** keep this checkpoint and do not remove ***********************
     teacher_student_checkpoint = os.path.join(teacher_student_policy_root_path, teacher_student_load_run, teacher_student_load_checkpoint)
@@ -210,7 +212,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), log_dir=log_dir_nav, 
                                         device=args_cli.device, seed=args_cli.seed)
     if args_cli.nav_warm_start:
-        nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-06-26_11-13-55/model_2580.pt"
+        # nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-06-26_11-13-55/model_2580.pt"
+        nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-09-03_14-26-05/model_2500.pt"
         print('[INFO] Loading pre-trained navigation policy:', nav_warm_start_path)
         runner_nav.load_warm_start(nav_warm_start_path)
     else:

@@ -209,6 +209,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
         runner.load(resume_path)
 
+    # training schedules (VAIMPEnv.configure_schedule) continue from the resumed iteration
+    if hasattr(env.unwrapped, "configure_schedule"):
+        env.unwrapped.configure_schedule(runner.current_learning_iteration, agent_cfg.num_steps_per_env)
+
     # dump the configuration into log-directory
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
     dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)

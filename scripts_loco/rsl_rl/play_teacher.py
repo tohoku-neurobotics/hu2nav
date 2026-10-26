@@ -34,10 +34,12 @@ parser.add_argument("--max_time", type=float, default=None, help="Stop after thi
 parser.add_argument("--video", action="store_true", default=False, help="Record a video of robot 0.")
 parser.add_argument("--video_length", type=int, default=1400, help="Length of the recorded video (in policy steps).")
 parser.add_argument("--name", type=str, default=None, help="Output folder name (default: <terrain>).")
-parser.add_argument("--script", type=str, default="gaits", choices=["gaits", "turn", "walkturn", "nav"],
+parser.add_argument("--script", type=str, default="gaits",
+                    choices=["gaits", "turn", "walkturn", "nav", "turn_full", "nav_full"],
                     help="Command sequence: gaits (as play_gaits.py), turn (turning in place at several yaw rates, "
                          "walk <-> turn switches) or walkturn (walking and turning at once, up to 1.0 m/s and 1.0 "
-                         "rad/s) or nav (up to 0.5 m/s and 0.7 rad/s); turn, walkturn and nav also print stepping and feet crossing statistics per segment.")
+                         "rad/s) or nav (up to 0.5 m/s and 0.7 rad/s) or turn_full / nav_full (as turn / nav for commands up to 0.6 m/s and "
+                         "1.0 rad/s); all but gaits also print stepping and feet crossing statistics per segment.")
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
@@ -60,6 +62,7 @@ import torch
 from rsl_rl.runners import DistillationRunner, OnPolicyRunner
 
 import isaaclab.terrains as terrain_gen
+import isaaclab.utils.math as math_utils
 from isaaclab.envs import DirectRLEnvCfg, ViewerCfg
 from isaaclab_rl.rsl_rl import RslRlBaseRunnerCfg, RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
 
@@ -106,6 +109,14 @@ SCRIPTS["walkturn"] = [(2.0, 0.0, 0.0), (2.0, 0.5, 0.0)] + [
 # the navigation envelope: up to 0.5 m/s forward and 0.7 rad/s yaw, both ways
 SCRIPTS["nav"] = [(2.0, 0.0, 0.0)] + [
     (3.0, vx, sign * wz) for vx in (0.2, 0.35, 0.5) for wz in (0.35, 0.7) for sign in (1, -1)
+] + [(2.0, 0.0, 0.0)]
+# turning in place up to 1.0 rad/s both ways, then walk <-> turn switches (44 s), for the walk with yaw rates up to 1.0 rad/s
+SCRIPTS["turn_full"] = [(2.0, 0.0, 0.0)] + [(4.0, 0.0, wz) for wz in (0.3, 0.6, 1.0)] + [(2.0, 0.0, 0.0)] + [
+    (4.0, 0.0, -wz) for wz in (0.3, 0.6, 1.0)
+] + [(2.0, 0.0, 0.0), (3.0, 0.6, 0.0), (3.0, 0.0, 1.0), (3.0, 0.6, 0.0), (3.0, 0.0, -1.0), (2.0, 0.0, 0.0)]
+# walking while turning: up to 0.6 m/s forward and 1.0 rad/s yaw, both ways (40 s)
+SCRIPTS["nav_full"] = [(2.0, 0.0, 0.0)] + [
+    (3.0, vx, sign * wz) for vx in (0.2, 0.4, 0.6) for wz in (0.5, 1.0) for sign in (1, -1)
 ] + [(2.0, 0.0, 0.0)]
 SCRIPT = SCRIPTS[args_cli.script]
 
@@ -188,11 +199,25 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
     obs = env.get_observations()
     step, n_falls = 0, 0
     # stepping statistics per script segment, over all robots: steps (touchdowns) per foot, mean air time of these
-    # swings, mean peak foot lift above its touchdown height, mean horizontal foot speed while in contact (slip);
+    # swings, mean peak lift of the sole (lowest toe or heel point, as the reference clearance) above its touchdown
+    # height, mean horizontal foot speed while in contact (slip);
     # feet crossing: lateral distance of the left foot from the right one in the heading frame (nominal ~0.33 m,
-    # negative = legs crossed), mean over robots of its minimum, share of time below 0.10 m, falls
+    # negative = legs crossed), mean over robots of its minimum, share of time below 0.10 m, falls; stance foot pitch:
+    # mean toe-down pitch of the feet while in contact (positive: heel up) and the share of contact time above 10 deg
     feet = u.feet_link_ids
     print(f"[INFO] feet (L, R): {[robot.body_names[i] for i in feet]}")
+    pitch_bodies = [robot.body_names.index("pelvis"), robot.body_names.index("torso_link")]
+
+    def forward_pitch(quat):
+        """Forward lean of bodies in degrees (negative: leaning back), from the world height of their x axis."""
+        x_axis = math_utils.quat_apply(quat, torch.tensor([1.0, 0.0, 0.0], device=quat.device).expand(*quat.shape[:-1], 3))
+        return torch.rad2deg(torch.asin(-x_axis[..., 2].clamp(-1.0, 1.0)))
+    sole_points = torch.tensor(u.cfg.feet_sole_points, device=device)
+
+    def sole_z():
+        quat = robot.data.body_quat_w[:, feet].unsqueeze(2).expand(-1, -1, len(sole_points), -1)
+        points_z = math_utils.quat_apply(quat, sole_points.expand(*quat.shape[:-1], 3))[..., 2]
+        return robot.data.body_pos_w[:, feet, 2] + points_z.min(dim=-1)[0] - u.cfg.feet_sole_radius
     stats = None
     seg = -1
 
@@ -205,14 +230,19 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
         air = st["air"].sum(0) / st["steps"].sum(0).clamp(min=1)
         lift = st["lift"].sum(0) / st["steps"].sum(0).clamp(min=1)
         slip = st["slip"] / st["contact"].clamp(min=1)
+        foot_pitch = st["foot_pitch"] / st["contact"].clamp(min=1)
+        heel_up = 100 * st["heel_up"] / st["contact"].clamp(min=1)
         yaw = st["wz"] / st["n"]
         speed = st["vx"] / st["n"]
         print(f"[segment vx={vx_s:.1f} wz={wz_s:+.1f}, {dur:.0f}s] measured vx {speed:+.2f} wz {yaw:+.2f}"
               f" | steps L/R {n[0]:.1f}/{n[1]:.1f}"
               f" | air time L/R {air[0]:.2f}/{air[1]:.2f}s | lift L/R {100 * lift[0]:.1f}/{100 * lift[1]:.1f}cm"
               f" | contact slip L/R {100 * slip[0]:.1f}/{100 * slip[1]:.1f}cm/s"
+              f" | stance foot pitch L/R {foot_pitch[0]:+.1f}/{foot_pitch[1]:+.1f}deg, >10deg {heel_up[0]:.0f}/{heel_up[1]:.0f}%"
               f" | feet lateral min {100 * st['lat_min'].mean().item():.1f}cm, <10cm {100 * st['narrow'] / st['n']:.1f}%"
-              f", crossed {100 * st['crossed'] / st['n']:.1f}% | falls {st['falls']}", flush=True)
+              f", crossed {100 * st['crossed'] / st['n']:.1f}%"
+              f" | pitch pelvis/torso {st['pitch'][0] / st['n']:+.1f}/{st['pitch'][1] / st['n']:+.1f}deg"
+              f" | falls {st['falls']}", flush=True)
 
     while simulation_app.is_running():
         t = step * dt
@@ -226,7 +256,7 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
                 policy.reset(dones.bool())
         fell = dones.bool() & ~extras["time_outs"].bool()
         n_falls += int(fell.sum().item())
-        if args_cli.script in ("turn", "walkturn", "nav"):
+        if args_cli.script != "gaits":
             i = script_segment(t)[0]
             if i != seg:
                 report(seg, stats)
@@ -235,11 +265,13 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
                 stats = {"steps": z0.clone(), "air": z0.clone(), "lift": z0.clone(), "slip": torch.zeros(2, device=device),
                          "contact": torch.zeros(2, device=device), "wz": 0.0, "vx": 0.0, "n": 0,
                          "lat_min": torch.full((u.num_envs,), 1.0, device=device), "narrow": 0.0, "crossed": 0.0, "falls": 0,
-                         "z_td": robot.data.body_pos_w[:, feet, 2].clone(), "z_max": robot.data.body_pos_w[:, feet, 2].clone()}
+                         "pitch": torch.zeros(2, device=device), "foot_pitch": torch.zeros(2, device=device),
+                         "heel_up": torch.zeros(2, device=device),
+                         "z_td": sole_z(), "z_max": sole_z()}
             sensor = u.contact_sensor
             contact = sensor.data.current_contact_time[:, u.feet_ids] > 0.0
             first = sensor.compute_first_contact(dt)[:, u.feet_ids]
-            z = robot.data.body_pos_w[:, feet, 2]
+            z = sole_z()
             stats["z_max"] = torch.where(contact, stats["z_max"], torch.maximum(stats["z_max"], z))
             stats["steps"] += first
             stats["air"] += sensor.data.last_air_time[:, u.feet_ids] * first
@@ -249,6 +281,9 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             speed = torch.norm(robot.data.body_lin_vel_w[:, feet, :2], dim=-1)
             stats["slip"] += (speed * contact).sum(0)
             stats["contact"] += contact.sum(0)
+            fp = forward_pitch(robot.data.body_quat_w[:, feet])
+            stats["foot_pitch"] += (fp * contact).sum(0)
+            stats["heel_up"] += ((fp > 10.0) & contact).sum(0)
             stats["wz"] += robot.data.root_ang_vel_b[:, 2].mean().item()
             stats["vx"] += robot.data.root_lin_vel_b[:, 0].mean().item()
             d = robot.data.body_pos_w[:, feet[0], :2] - robot.data.body_pos_w[:, feet[1], :2]  # left - right
@@ -259,6 +294,7 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             stats["narrow"] += (lateral < 0.10).float().mean().item()
             stats["crossed"] += (lateral < 0.0).float().mean().item()
             stats["falls"] += int(fell.sum().item())
+            stats["pitch"] += forward_pitch(robot.data.body_quat_w[:, pitch_bodies]).mean(0)
             stats["n"] += 1
         if step % int(round(1.0 / dt)) == 0:  # status of robot 0 once per second
             print(f"[t={t:6.1f}s] command vx={vx:4.2f} wz={wz:+5.2f} | robot 0 measured "
@@ -269,7 +305,7 @@ def main(env_cfg: DirectRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg):
             break
         if args_cli.max_time is not None and step * dt >= args_cli.max_time:
             break
-    if args_cli.script in ("turn", "walkturn", "nav"):
+    if args_cli.script != "gaits":
         report(seg, stats)
     print(f"[INFO] {step} steps, falls (all robots) {n_falls}", flush=True)
     env.close()

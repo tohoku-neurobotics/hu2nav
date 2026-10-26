@@ -65,3 +65,8 @@ class G1RoughNavDistillationRunnerRecurrentCfg(G1RoughDistillationRunnerRecurren
 @configclass
 class G1WalkWideDistillationRunnerRecurrentCfg(G1RoughDistillationRunnerRecurrentCfg):
     experiment_name = "vaimp_walk_wide_distill"
+
+
+@configclass
+class G1MummyDistillationRunnerRecurrentCfg(G1RoughDistillationRunnerRecurrentCfg):
+    experiment_name = "vaimp_mummy_distill"

@@ -31,8 +31,24 @@ class VAIMPEnv(AIMPEnv):
                 "feet_at_edge",
                 "cheat",
                 "airborne",
+                "feet_swing_height",
+                "feet_swing_reference",
+                "feet_flat",
             ]
         })
+        # training schedule: the configured (initial) values and the iteration they were last set for
+        self.schedule_start_iteration = 0
+        self.schedule_iteration = None
+        self.schedule_initial_commands = (self.cfg.commands.lin_vel_x_ranges, self.cfg.commands.ang_vel_z_ranges)
+        self.schedule_initial_curriculum_distance_scale = self.cfg.curriculum_distance_scale
+        self.schedule_initial_scales = {k: getattr(self.cfg, k) for k in (self.cfg.schedule_ramp_targets or {})}
+        swing_scales = [self.cfg.feet_swing_reference_reward_scale,
+                        (self.cfg.schedule_ramp_targets or {}).get("feet_swing_reference_reward_scale", 0.0)]
+        if any(scale != 0.0 for scale in swing_scales):
+            assert self.motion_prim.feet_clearance is not None, \
+                "feet_swing_reference needs references annotated by scripts_loco/add_reference_feet_clearance.py"
+        # the foot height scanners are stacked (left, right), as the feet bodies
+        assert [self.robot.body_names[i] for i in self.feet_link_ids] == ["left_ankle_roll_link", "right_ankle_roll_link"]
 
         # For terrain-specific rewards
         # Get terrain ids for edge penalties
@@ -67,9 +83,43 @@ class VAIMPEnv(AIMPEnv):
         self.scene.sensors["left_foot_height_scanner"] = self.left_foot_height_scanner
         self.scene.sensors["right_foot_height_scanner"] = self.right_foot_height_scanner
 
+    def configure_schedule(self, start_iteration: int, steps_per_iteration: int):
+        """Training schedule position: the iteration of a resumed run and the environment steps per iteration."""
+        self.schedule_start_iteration = start_iteration
+        self.cfg.schedule_steps_per_iteration = steps_per_iteration
+        self.schedule_iteration = None
+
+    def _apply_schedule(self):
+        """Commands, curriculum distance and reward scales for the current PPO iteration (cfg.schedule_*)."""
+        if self.cfg.schedule_nav_iteration is None and self.cfg.schedule_ramp_iterations is None:
+            return
+        iteration = self.schedule_start_iteration + self.common_step_counter // self.cfg.schedule_steps_per_iteration
+        if iteration == self.schedule_iteration:
+            return
+        self.schedule_iteration = iteration
+        if self.cfg.schedule_nav_iteration is not None:
+            nav = iteration >= self.cfg.schedule_nav_iteration
+            lin, ang = self.schedule_initial_commands
+            self.cfg.commands.lin_vel_x_ranges = self.cfg.schedule_nav_commands["lin_vel_x_ranges"] if nav else lin
+            self.cfg.commands.ang_vel_z_ranges = self.cfg.schedule_nav_commands["ang_vel_z_ranges"] if nav else ang
+            self.cfg.curriculum_distance_scale = (self.cfg.schedule_nav_curriculum_distance_scale if nav
+                                                  else self.schedule_initial_curriculum_distance_scale)
+        if self.cfg.schedule_ramp_iterations is not None:
+            start, end = self.cfg.schedule_ramp_iterations
+            fraction = min(max((iteration - start) / (end - start), 0.0), 1.0)
+            for name, target in self.cfg.schedule_ramp_targets.items():
+                initial = self.schedule_initial_scales[name]
+                setattr(self.cfg, name, initial + fraction * (target - initial))
+
     def _reset_idx(self, env_ids):
         # Reset and update log
         super()._reset_idx(env_ids)
+        if self.schedule_iteration is not None:
+            self.extras["log"]["Schedule/iteration"] = self.schedule_iteration
+            self.extras["log"]["Schedule/lin_vel_x_max"] = self.cfg.commands.lin_vel_x_ranges[1]
+            self.extras["log"]["Schedule/ang_vel_z_max"] = self.cfg.commands.ang_vel_z_ranges[1]
+            for name in self.schedule_initial_scales:
+                self.extras["log"][f"Schedule/{name}"] = getattr(self.cfg, name)
         if self.cfg.add_global_pose:
             return self._get_observations, self.extras
 
@@ -88,6 +138,8 @@ class VAIMPEnv(AIMPEnv):
         return observations
 
     def _get_rewards(self):
+        self._apply_schedule()
+
         # feet stumble
         max_horizontal_forces = torch.max(torch.norm(self.contact_sensor.data.net_forces_w_history[:, :, self.feet_ids, :2], dim=-1), dim=1)[0]
         max_vertical_forces = torch.max(torch.abs(self.contact_sensor.data.net_forces_w_history[:, :, self.feet_ids, 2]), dim=1)[0]
@@ -110,6 +162,32 @@ class VAIMPEnv(AIMPEnv):
         feet_contacts = torch.max(torch.norm(self.contact_sensor.data.net_forces_w_history[:, :, self.feet_ids], dim=-1), dim=1)[0] > 1.0
         feet_at_edge = torch.sum(eligible_terrains.unsqueeze(-1) * feet_contacts * ray_hits_range, dim=-1)
 
+        # feet swing height: a foot moving horizontally below the target sole height (dragging or a low swing)
+        ground = torch.where(invalid_hits, torch.full_like(ray_hits, -torch.inf), ray_hits).max(dim=-1)[0]
+        # lowest of the toe and heel contact points, as in the reference clearance (add_reference_feet_clearance.py):
+        # with the ankle origin a raised heel would count as a lifted foot
+        points = torch.tensor(self.cfg.feet_sole_points, device=self.device)
+        feet_quat = self.robot.data.body_quat_w[:, self.feet_link_ids].unsqueeze(2).expand(-1, -1, len(points), -1)
+        points_z = math_utils.quat_apply(feet_quat, points.expand(*feet_quat.shape[:-1], 3))[..., 2]
+        sole_height = (self.robot.data.body_pos_w[:, self.feet_link_ids, 2] + points_z.min(dim=-1)[0]
+                       - self.cfg.feet_sole_radius - ground)
+        height_deficit = torch.clip(self.cfg.feet_swing_height_target - sole_height, min=0.0)
+        feet_speed = torch.norm(self.robot.data.body_lin_vel_w[:, self.feet_link_ids, :2], dim=-1)
+        feet_swing_height = torch.sum(torch.square(height_deficit) * torch.tanh(2.0 * feet_speed), dim=-1)
+
+        # feet swing reference: a foot lower than the reference lifts it at the current phase, for every moving command
+        # (also turning in place, where the reference keeps stepping)
+        feet_swing_reference = torch.zeros(self.num_envs, device=self.device)
+        if self.cfg.feet_swing_reference_reward_scale != 0.0:
+            reference_deficit = torch.clip(self.motion_prim.reference_feet_clearance() - sole_height, min=0.0)
+            feet_swing_reference = torch.sum(torch.square(reference_deficit), dim=-1)
+
+        # feet flat: a foot in contact tilted (heel or a side raised), squared sine of its tilt from the horizontal
+        feet_quat_w = self.robot.data.body_quat_w[:, self.feet_link_ids]
+        down = torch.tensor([0.0, 0.0, -1.0], device=self.device).expand(*feet_quat_w.shape[:-1], 3)
+        feet_gravity = math_utils.quat_apply_inverse(feet_quat_w, down)
+        feet_flat = torch.sum(torch.sum(torch.square(feet_gravity[..., :2]), dim=-1) * feet_contacts, dim=-1)
+
         # cheat
         cheat = torch.abs(math_utils.wrap_to_pi(self.heading_targets - self.robot.data.heading_w)) > 0.5
 
@@ -121,6 +199,9 @@ class VAIMPEnv(AIMPEnv):
             "feet_at_edge": feet_at_edge * self.cfg.feet_at_edge_reward_scale * self.step_dt,
             "cheat": cheat * self.cfg.cheat_reward_scale * self.step_dt,
             "airborne": airborne * self.cfg.airborne_reward_scale * self.step_dt,
+            "feet_swing_height": feet_swing_height * self.cfg.feet_swing_height_reward_scale * self.step_dt,
+            "feet_swing_reference": feet_swing_reference * self.cfg.feet_swing_reference_reward_scale * self.step_dt,
+            "feet_flat": feet_flat * self.cfg.feet_flat_reward_scale * self.step_dt,
         }
 
         total_reward = super()._get_rewards()

@@ -6,7 +6,7 @@ import torch
 
 class MotionPrimCfg:
     # Motion data files
-    motion_data_dir = "/home/wei/humanoid_social_navigation/hierarchical_G1/source/humanoid/humanoid/references"
+    motion_data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "source", "humanoid", "humanoid", "references")
     motion_data_filenames = {
         "walk": "resampled_hero_stride_reduce.npz",
         "jog": "resampled_jog_reduce.npz",
@@ -74,6 +74,9 @@ class MotionPrim:
         self.motion_prim_resampled_lens = torch.zeros(self.num_motion_prims, self.num_frequency_bins, dtype=torch.int, device=self.device)
         self.motion_prim_joint_angles = torch.zeros(self.num_motion_prims, self.num_frequency_bins, self.cfg.max_motion_frames, self.num_joints, dtype=torch.float, device=self.device)
         self.motion_prim_vel_factors = torch.zeros(self.num_motion_prims, dtype=torch.float, device=self.device, requires_grad=False)
+        # optional sole clearance of the left / right foot over the loop (references annotated by
+        # scripts_loco/add_reference_feet_clearance.py), None unless every reference has it
+        feet_clearance = []
 
         # Load motion prims
         for i, (key, filename) in enumerate(self.cfg.motion_data_filenames.items()):
@@ -89,6 +92,9 @@ class MotionPrim:
             )
 
             self.motion_prim_vel_factors[i] = self.cfg.motion_data_vel[key]
+            if 'feet_clearance_phase' in motion_prim_npy:
+                feet_clearance.append(torch.tensor(motion_prim_npy['feet_clearance_phase'], dtype=torch.float, device=self.device))
+        self.feet_clearance = torch.stack(feet_clearance) if len(feet_clearance) == self.num_motion_prims else None
 
         # Working variables
         self.motion_prims = torch.zeros(self.num_envs, self.num_joints, dtype=torch.float, device=self.device)
@@ -239,6 +245,16 @@ class MotionPrim:
 
         # Update motion prims
         self.motion_prims = self.get_current_motion_prims()
+
+    def reference_feet_clearance(self):
+        """[num_envs, 2] reference sole clearance of the left and right foot at the current phase (zero for motionless
+        envs), or None if the references are not annotated."""
+        if self.feet_clearance is None:
+            return None
+        samples = self.feet_clearance.shape[1]
+        idx = torch.clamp((self.motion_prim_phase * samples).long(), 0, samples - 1)
+        clearance = self.feet_clearance[self.motion_prim_choices.long(), idx]
+        return torch.where(self.motionless_envs.unsqueeze(-1), torch.zeros_like(clearance), clearance)
 
     def peek_motion_prims(self, motion_prim_choices, motion_prim_phase, motionless_envs):
         # Convert to nearest frequency bin
