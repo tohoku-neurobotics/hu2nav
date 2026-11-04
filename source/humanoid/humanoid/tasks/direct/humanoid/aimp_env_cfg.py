@@ -293,8 +293,6 @@ class AIMPEnvCfg_PLAY(AIMPEnvCfg):
 
         # disable randomization for play
         self.observation_noises.enable = False
-        self.action_delay_substeps = None
-        self.actuator_lag_tau_s = None
 
         # remove random pushing
         self.events.base_external_force_torque = None

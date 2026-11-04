@@ -35,15 +35,6 @@ class G1Env(DirectRLEnv):
         # x and y-axis linear velocity and yaw angular velocity commands
         self.commands = torch.zeros(self.num_envs, 3, device=self.device)
 
-        # per-env action latency in physics substeps (cfg.action_delay_substeps), resampled per episode in _reset_idx
-        self._action_delays = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
-        self._delay_substep = 0
-        self._last_target = None  # the target applied at the previous physics substep
-        self._held_target = None  # the target still in force from the previous policy step
-        # per-env first-order actuator lag (cfg.actuator_lag_tau_s), resampled per episode in _reset_idx
-        self._lag_alpha = torch.ones(self.num_envs, 1, device=self.device)
-        self._lag_state = None  # the lagged target actually applied at the previous physics substep
-
         # died environments
         self.died = torch.zeros(self.num_envs, device=self.device)
 
@@ -175,23 +166,7 @@ class G1Env(DirectRLEnv):
         self.processed_actions = self.cfg.action_scale * self.actions + self.robot.data.default_joint_pos[:, self.actuated_joint_ids]
 
     def _apply_action(self) -> None:
-        target = self.processed_actions
-        if getattr(self.cfg, "action_delay_substeps", None):
-            if self._last_target is None:
-                self._last_target = target.clone()
-            if self._delay_substep == 0:
-                self._held_target = self._last_target.clone()
-            target = torch.where(
-                (self._delay_substep < self._action_delays).unsqueeze(1), self._held_target, target
-            )
-            self._last_target = target
-            self._delay_substep = (self._delay_substep + 1) % self.cfg.decimation
-        if getattr(self.cfg, "actuator_lag_tau_s", None):
-            if self._lag_state is None:
-                self._lag_state = target.clone()
-            self._lag_state = self._lag_state + self._lag_alpha * (target - self._lag_state)
-            target = self._lag_state
-        self.robot.set_joint_position_target(target, joint_ids=self.actuated_joint_ids)
+        self.robot.set_joint_position_target(self.processed_actions, joint_ids=self.actuated_joint_ids)
 
     def _get_observations(self) -> dict:
         if self.cfg.sample_commands:
@@ -361,23 +336,6 @@ class G1Env(DirectRLEnv):
             env_ids = self.robot._ALL_INDICES
         self.robot.reset(env_ids)
         super()._reset_idx(env_ids)
-
-        # resample the per-env action latency and actuator lag; held/lagged targets restart from the reset pose
-        if getattr(self.cfg, "action_delay_substeps", None) or getattr(self.cfg, "actuator_lag_tau_s", None):
-            default = self.robot.data.default_joint_pos[env_ids][:, self.actuated_joint_ids]
-        if getattr(self.cfg, "action_delay_substeps", None):
-            lo, hi = self.cfg.action_delay_substeps
-            self._action_delays[env_ids] = torch.randint(lo, hi + 1, (len(env_ids),), device=self.device)
-            if self._last_target is not None:
-                self._last_target[env_ids] = default
-            if self._held_target is not None:
-                self._held_target[env_ids] = default
-        if getattr(self.cfg, "actuator_lag_tau_s", None):
-            lo, hi = self.cfg.actuator_lag_tau_s
-            tau = lo + (hi - lo) * torch.rand(len(env_ids), 1, device=self.device)
-            self._lag_alpha[env_ids] = self.cfg.sim.dt / (tau + self.cfg.sim.dt)
-            if self._lag_state is not None:
-                self._lag_state[env_ids] = default
 
         if len(env_ids) == self.num_envs:
             # Spread out the resets to avoid spikes in training when many environments reset at a similar time

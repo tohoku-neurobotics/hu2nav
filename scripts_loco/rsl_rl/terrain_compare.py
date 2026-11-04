@@ -8,8 +8,8 @@ are written to a CSV; --compare prints several CSVs side by side.
 usage:
   python scripts_loco/rsl_rl/terrain_compare.py --headless --task VAIMP-v0 \
       --checkpoint logs/rsl_rl/vaimp/2026-09-30_19-33-50_walk/model_10200.pt --out logs/terrain_compare/walk.csv
-  python scripts_loco/rsl_rl/terrain_compare.py --headless --task VAIMP-WalkWide-v0 \
-      --checkpoint logs/rsl_rl/vaimp_walk_wide/<run>/model_N.pt --out logs/terrain_compare/walk_wide.csv
+  python scripts_loco/rsl_rl/terrain_compare.py --headless --task VAIMP-WalkBlend-v0 \
+      --checkpoint logs/rsl_rl/vaimp/<run>/model_N.pt --out logs/terrain_compare/walk_blend.csv
   python scripts_loco/rsl_rl/terrain_compare.py --compare logs/terrain_compare/walk.csv logs/terrain_compare/walk_wide.csv
 """
 
@@ -74,7 +74,7 @@ from isaaclab.app import AppLauncher
 import cli_args  # isort: skip
 
 parser = argparse.ArgumentParser(description="Per-terrain comparison of locomotion policies.")
-parser.add_argument("--task", type=str, required=True, help="Training task of the policy, e.g. VAIMP-WalkWide-v0.")
+parser.add_argument("--task", type=str, required=True, help="Training task of the policy, e.g. VAIMP-WalkBlend-v0.")
 parser.add_argument("--out", type=str, required=True, help="Output CSV.")
 parser.add_argument("--num_envs", type=int, default=4000, help="Envs, spread evenly over the terrain tiles.")
 parser.add_argument("--turn_in_place_prob", type=float, default=None,

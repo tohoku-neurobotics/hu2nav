@@ -21,7 +21,7 @@ import cli_args  # isort: skip
 
 parser = argparse.ArgumentParser(description="Play a locomotion teacher with scripted commands.")
 parser.add_argument("--task", type=str, default=None,
-                    help="Play task (default: VAIMP-WalkWide-Play-v0, with --student VAIMP-WalkWide-Distill-Play-v0).")
+                    help="Play task (default: VAIMP-WalkBlend-Play-v0, with --student VAIMP-WalkBlend-Distill-Play-v0).")
 parser.add_argument("--student", action="store_true", default=False,
                     help="The checkpoint is a student (rsl-rl DistillationRunner, recurrent).")
 parser.add_argument("--terrain", type=str, default="rough",
@@ -46,7 +46,7 @@ cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
 if args_cli.task is None:
-    args_cli.task = "VAIMP-WalkWide-Distill-Play-v0" if args_cli.student else "VAIMP-WalkWide-Play-v0"
+    args_cli.task = "VAIMP-WalkBlend-Distill-Play-v0" if args_cli.student else "VAIMP-WalkBlend-Play-v0"
 if args_cli.video:
     args_cli.enable_cameras = True
 sys.argv = [sys.argv[0]] + hydra_args

@@ -57,14 +57,6 @@ class VAIMPEventCfg(EventCfg):
 
 @configclass
 class VAIMPEnvCfg(AIMPEnvCfg):
-    # latency randomization (transport delay / first-order actuator lag, see g1_env_cfg.py) stays DISABLED: a 0-20 ms
-    # transport delay was too harsh (the run teacher cannot bootstrap under it and the walk converges well below the
-    # no-delay baseline), and earlier no-latency policies did not chatter on the G1, so the 25 Hz arm-led target
-    # chatter (2026-10-30) is fixed at its source instead: the arm-fixed walk reference (*_armfix.npz, arms constant
-    # like the run-hug reference) plus the arm action-rate penalty below (user decision 2026-10-31).
-    action_delay_substeps = None
-    actuator_lag_tau_s = None
-
     # the hardware chatter sits in the arm targets: penalize arm action jitter specifically
     arm_action_rate_reward_scale = -0.5
 
@@ -337,8 +329,6 @@ class VAIMPNavEnvCfg(VAIMPEnvCfg):
         ############# no disturbance or no noise
         # disable randomization for play
         self.observation_noises.enable = False
-        self.action_delay_substeps = None
-        self.actuator_lag_tau_s = None
 
         # remove random pushing
         self.events.base_external_force_torque = None
@@ -389,8 +379,6 @@ class VAIMPNavDistillEnvCfg(VAIMPEnvCfg):
         ############# no disturbance or no noise
         # disable randomization for play
         self.observation_noises.enable = False
-        self.action_delay_substeps = None
-        self.actuator_lag_tau_s = None
 
         # remove random pushing
         self.events.base_external_force_torque = None
@@ -441,8 +429,6 @@ class VAIMPEnvCfg_PLAY(VAIMPEnvCfg):
 
         # disable randomization for play
         self.observation_noises.enable = False
-        self.action_delay_substeps = None
-        self.actuator_lag_tau_s = None
 
         # remove random pushing
         self.events.base_external_force_torque = None
@@ -493,8 +479,6 @@ class VAIMPDistillEnvCfg_PLAY(VAIMPDistillEnvCfg):
 
         # disable randomization for play
         self.observation_noises.enable = False
-        self.action_delay_substeps = None
-        self.actuator_lag_tau_s = None
 
         # remove random pushing
         self.events.base_external_force_torque = None
@@ -561,104 +545,6 @@ class VAIMPNavRunBlendDistillEnvCfg(VAIMPNavDistillEnvCfg):
         }
 
 
-def configure_walk_wide(cfg, speed_blend=False):
-    """Single walking gait that also turns in place, like the run student.
-
-    The reference is the walkslow_loop made left/right symmetric with a wider stance (hip roll +-6 deg compensated at
-    the ankle roll, toe-out +-3 deg): lateral feet gap 0.32-0.36 m instead of 0.10-0.20 m, as in the run reference.
-    Feet closer than feet_min_distance are penalized, and a share of the commands are turns in place (zero forward
-    velocity); the terrain curriculum discounts the time spent turning in place.
-
-    speed_blend uses the reference whose slow frequency bins blend toward stepping in place at the native cadence
-    (scripts_loco/make_speed_blend_reference.py) instead of stretching the cycle: the speed axis reaches 0 m/s with
-    the air time capped at the native swing time, and the slowest bins step in place (for turning in place).
-    """
-    cfg.motion_prim_cfg.motion_data_filenames = {
-        "walk_wide": "resampled_walkslow_loop_wide_blend.npz" if speed_blend else "resampled_walkslow_loop_wide.npz",
-    }
-    cfg.motion_prim_cfg.motion_data_vel = {
-        "walk_wide": 1.0,
-    }
-    cfg.feet_min_distance = 0.25
-    cfg.feet_min_distance_reward_scale = -50.0
-    cfg.commands.turn_in_place_envs_prob = 0.2
-    # time turning in place would otherwise count against the walked-distance curriculum
-    cfg.curriculum_by_walking_time = True
-
-
-def configure_walk_wide_nav(cfg):
-    """The wide walk restricted to the navigation commands (up to 0.5 m/s forward, 0.7 rad/s yaw) with a small margin.
-
-    The walked distance for moving up a terrain level shrinks with the top speed.
-    """
-    configure_walk_wide(cfg)
-    cfg.commands.lin_vel_x_ranges = (0.0, 0.6)
-    cfg.commands.ang_vel_z_ranges = (-0.8, 0.8)
-    cfg.curriculum_distance_scale = 0.6
-
-
-@configclass
-class VAIMPWalkWideEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide(self)
-
-
-@configclass
-class VAIMPWalkWideDistillEnvCfg(VAIMPDistillEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide(self)
-
-
-@configclass
-class VAIMPWalkWideEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide(self)
-
-
-@configclass
-class VAIMPWalkWideDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide(self)
-
-
-def configure_walk_wide_nav_lift(cfg):
-    """configure_walk_wide_nav against two hardware problems of the first navigation student (model_11040): the foot on
-    the turning side pivots instead of stepping when turning in place (lift < 2 cm, the other foot 4-7 cm), and the body
-    leans back 5-8 deg when walking.
-    - feet_swing_reference: each foot has to rise as high as the reference foot at the current phase. The reference keeps
-      stepping when turning in place, but no other term asks for it there (the air time reward needs a forward command).
-    - flat_orientation -2 -> -100: a 6 deg lean cost 0.02 per second, now about 1.1 (imitation gives up to 6).
-    - feet_flat -20: the first teacher with the swing reward (2026-10-23_08-41-55, model_24996) stood on its toes,
-      heels 12-18 deg up for 70-95% of the stance, as the swing reward then measured the foot height at the ankle,
-      which a raised heel lifts; it now takes the lowest toe or heel point. A 15 deg tilt costs about 1.3 per second
-      per foot, the reference's stance tilt of about 5 deg 0.15.
-    - feet_swing_reference -1000 -> -300 with the corrected sole height: at -1000 the fine-tune from model_24996
-      (2026-10-23_13-16-54, stopped at 25920) marched, lifting the feet 11-20 cm (reference 7.8 cm) with 0.4-0.6 s
-      swings, walking 0.3-0.4 m/s at a 0.5 command and turning ~1.0 rad/s at 0.7.
-    """
-    configure_walk_wide_nav(cfg)
-    cfg.feet_swing_reference_reward_scale = -300.0
-    cfg.flat_orientation_reward_scale = -100.0
-    cfg.feet_flat_reward_scale = -20.0
-
-
-@configclass
-class VAIMPNavWalkWideDistillEnvCfg(VAIMPNavDistillEnvCfg):
-    """Navigation env for the frozen wide-walk student (VAIMP-WalkWideNavLift-Distill-v0), commanded up to 0.5 m/s
-    forward and 0.7 rad/s yaw by the navigation policy.
-
-    Motion primitive: 0 walk_wide. The navigation loop sets commands through AIMPEnv.set_commands.
-    """
-
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide_nav_lift(self)
-
-
 @configclass
 class VAIMPNavWalkBlendDistillEnvCfg(VAIMPNavDistillEnvCfg):
     """Navigation env for the frozen walk-blend taper student (VAIMP-WalkBlend-Distill-v0): the tapered speed-blend
@@ -675,97 +561,6 @@ class VAIMPNavWalkBlendDistillEnvCfg(VAIMPNavDistillEnvCfg):
         }
         self.motion_prim_cfg.motion_data_vel = {
             "walkslow_loop": 1.0,
-        }
-
-
-def configure_walk_wide_nav_schedule(cfg, speed_blend=False):
-    """The staged training of the navigation teacher (2026-10-23_14-35-09_walk_wide_nav_flat_teacher, model_26995) in a
-    single run from scratch, 22000 iterations, keeping the yaw rate commands at +-1.0 rad/s throughout (the navigation
-    policy turns up to 1.0 rad/s):
-    - 0-15000: configure_walk_wide, commands 0-1.0 m/s and +-1.0 rad/s, upright -2, no swing reference or flat-foot
-      penalty (stages 1-2: walk_wide_teacher_curriculum, 15000 iterations there and 10000 here, and walk_wide_teacher_sym;
-      symmetry is on from the start here)
-    - 15000: forward commands narrowed to 0-0.6 m/s (yaw rate still +-1.0 rad/s), curriculum distance 0.6 (stage 3,
-      configure_walk_wide_nav narrowed the yaw rate to +-0.8 rad/s as well)
-    - 17000-19000: swing reference 0 -> -300, upright -2 -> -100, feet flat 0 -> -20 linearly (stages 4-5,
-      configure_walk_wide_nav_lift), held until the end
-    Trained from scratch with all of these from the first iteration (2026-10-23_21-34-57_walk_wide_nav_flat_scratch_teacher,
-    15000 iterations) the teacher brought the feet within 4-7 cm when walking and turning at 0.7 rad/s, drifted forward
-    0.11-0.16 m/s when turning in place and walked 0.32-0.36 m/s at a 0.5 command.
-
-    speed_blend: see configure_walk_wide (reference whose slow bins step in place at the native cadence).
-    """
-    configure_walk_wide(cfg, speed_blend)
-    cfg.commands.lin_vel_x_ranges = (0.0, 1.0)
-    cfg.commands.ang_vel_z_ranges = (-1.0, 1.0)
-    cfg.curriculum_distance_scale = 1.0
-    cfg.feet_swing_reference_reward_scale = 0.0
-    cfg.flat_orientation_reward_scale = -2.0
-    cfg.feet_flat_reward_scale = 0.0
-    cfg.schedule_nav_iteration = 15000
-    cfg.schedule_nav_commands = {"lin_vel_x_ranges": (0.0, 0.6), "ang_vel_z_ranges": (-1.0, 1.0)}
-    cfg.schedule_nav_curriculum_distance_scale = 0.6
-    cfg.schedule_ramp_iterations = (17000, 19000)
-    cfg.schedule_ramp_targets = {
-        "feet_swing_reference_reward_scale": -300.0,
-        "flat_orientation_reward_scale": -100.0,
-        "feet_flat_reward_scale": -20.0,
-    }
-
-
-@configclass
-class VAIMPWalkWideNavScheduleEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide_nav_schedule(self)
-
-
-@configclass
-class VAIMPWalkWideBlendEnvCfg(VAIMPEnvCfg):
-    """The wide walk teacher on the speed-blend reference (resampled_walkslow_loop_wide_blend.npz): the slow frequency
-    bins step in place at the native cadence instead of stretching the cycle, so the speed axis reaches 0 m/s with
-    bounded air time and turning in place has a stepping reference. Plain configure_walk_wide otherwise (no training
-    stages: the staged penalties addressed problems of the time-stretched slow bins)."""
-
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide(self, speed_blend=True)
-
-
-@configclass
-class VAIMPWalkWideBlendEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide(self, speed_blend=True)
-
-
-@configclass
-class VAIMPWalkWideBlendLiftEnvCfg(VAIMPEnvCfg):
-    """The wide walk teacher on the speed-blend reference, from scratch, with BOTH feet stepping symmetrically when
-    turning in place (no pivot foot, as the run gait turns). Three ingredients on top of configure_walk_wide, learned
-    from the resumed-fine-tune trials (deleted):
-    - the blend reference's feet_clearance_phase from the step-in-place anchor (--clearance_from_anchor, peak 9.6 cm,
-      above 2 cm 77% of the loop): the min-over-blend target (6.1 cm/43%) let the inner foot stay planted;
-    - feet_air_time_on_turn: the air-time term also acts at turn-in-place commands, else double-hops are free there.
-      NOT from the start: both from-scratch attempts with it on from iteration 0 collapsed (episode length stuck at
-      ~20-40 by iteration 600-2000, airborne penalty 10x the healthy runs - an early hop-for-air-time attractor),
-      with the symmetry runner (2026-10-27_11-17-08) and with the plain runner alike. It is scheduled below as a
-      0 -> 1 ramp target, so it turns on (truthy) just past the ramp start, with the mature policy it was designed for;
-    - the configure_walk_wide_nav_lift penalties ramped in late (as the schedule teacher) and held:
-      feet_swing_reference 0 -> -300, flat_orientation -2 -> -100, feet_flat 0 -> -20 over iterations 11400-13400.
-    Commands stay configure_walk_wide's (no nav narrowing)."""
-
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide(self, speed_blend=True)
-        # 0.0/1.0 instead of bool: the schedule interpolates it, and the env reads it by truthiness (aimp_env.py)
-        self.feet_air_time_on_turn = 0.0
-        self.schedule_ramp_iterations = (11400, 13400)
-        self.schedule_ramp_targets = {
-            "feet_air_time_on_turn": 1.0,  # single swings, not double-hops, when turning in place
-            "feet_swing_reference_reward_scale": -300.0,
-            "flat_orientation_reward_scale": -100.0,
-            "feet_flat_reward_scale": -20.0,
         }
 
 
@@ -892,170 +687,3 @@ class VAIMPWalkBlendDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
         self.motion_prim_cfg.motion_data_vel = {
             "walkslow_loop": 1.0,
         }
-
-
-@configclass
-class VAIMPWalkWideNavLiftEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide_nav_lift(self)
-
-
-@configclass
-class VAIMPWalkWideNavLiftDistillEnvCfg(VAIMPDistillEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide_nav_lift(self)
-
-
-@configclass
-class VAIMPWalkWideNavEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide_nav(self)
-
-
-@configclass
-class VAIMPWalkWideNavDistillEnvCfg(VAIMPDistillEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_walk_wide_nav(self)
-
-
-def configure_mummy(cfg):
-    """Mummy walk (slow wide-stance steps) with the settings of the wide walk, commands up to 0.5 m/s (about the
-    fastest the reference walks, at its highest frequency) and 1.0 rad/s.
-
-    Reference resampled_mummy_walk_sym.npz: the mean gait cycle of modified_mummy_walk.npz, left/right symmetric
-    (scripts_loco/make_symmetric_reference.py), 0.35 m/s at the middle frequency bin, feet 0.37-0.40 m apart.
-    """
-    configure_walk_wide(cfg)
-    cfg.commands.lin_vel_x_ranges = (0.0, 0.5)
-    cfg.commands.ang_vel_z_ranges = (-1.0, 1.0)
-    cfg.curriculum_distance_scale = 0.5
-    cfg.motion_prim_cfg.motion_data_filenames = {
-        "mummy": "resampled_mummy_walk_sym.npz",
-    }
-    cfg.motion_prim_cfg.motion_data_vel = {
-        "mummy": 1.0,
-    }
-
-
-@configclass
-class VAIMPMummyEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy(self)
-
-
-@configclass
-class VAIMPMummyDistillEnvCfg(VAIMPDistillEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy(self)
-
-
-@configclass
-class VAIMPMummyEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy(self)
-
-
-@configclass
-class VAIMPMummyDistillEnvCfg_PLAY(VAIMPDistillEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy(self)
-
-
-def configure_mummy_original(cfg):
-    """Baseline for configure_mummy: the original reference modified_mummy_walk.npz as is (a loop of 5 gait cycles,
-    not left/right symmetric, feet 0.30-0.44 m apart)."""
-    configure_mummy(cfg)
-    cfg.motion_prim_cfg.motion_data_filenames = {
-        "mummy": "modified_mummy_walk.npz",
-    }
-
-
-@configclass
-class VAIMPMummyOriginalEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy_original(self)
-
-
-@configclass
-class VAIMPMummyOriginalEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy_original(self)
-
-
-def configure_mummy_high(cfg):
-    """configure_mummy with the swing foot raised in the reference: resampled_mummy_walk_sym_high.npz
-    (scripts_loco/make_raised_swing_reference.py), swing foot peak 8 cm above the stance foot instead of 4 cm; the
-    teachers on the plain mummy reference drag their feet."""
-    configure_mummy(cfg)
-    cfg.motion_prim_cfg.motion_data_filenames = {
-        "mummy": "resampled_mummy_walk_sym_high.npz",
-    }
-
-
-@configclass
-class VAIMPMummyHighEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy_high(self)
-
-
-@configclass
-class VAIMPMummyHighEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy_high(self)
-
-
-def configure_mummy_fast(cfg):
-    """configure_mummy_high with commands up to 1.0 m/s and 1.0 rad/s. The reference walks 0.23-0.71 m/s over its
-    frequency bins, so above about 0.7 m/s the policy has to take longer steps than the reference."""
-    configure_mummy_high(cfg)
-    cfg.commands.lin_vel_x_ranges = (0.0, 1.0)
-    cfg.commands.ang_vel_z_ranges = (-1.0, 1.0)
-    cfg.curriculum_distance_scale = 1.0
-
-
-@configclass
-class VAIMPMummyFastEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy_fast(self)
-
-
-@configclass
-class VAIMPMummyFastEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy_fast(self)
-
-
-def configure_mummy_swing(cfg):
-    """configure_mummy (reference unchanged) with the swing foot height penalty: a foot moving below 8 cm costs
-    feet_swing_height_reward_scale * shortfall^2 * tanh(2 speed), about -2.4 per second for a foot dragged at 0.5 m/s."""
-    configure_mummy(cfg)
-    cfg.feet_swing_height_reward_scale = -500.0
-    cfg.feet_swing_height_target = 0.08
-
-
-@configclass
-class VAIMPMummySwingEnvCfg(VAIMPEnvCfg):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy_swing(self)
-
-
-@configclass
-class VAIMPMummySwingEnvCfg_PLAY(VAIMPEnvCfg_PLAY):
-    def __post_init__(self):
-        super().__post_init__()
-        configure_mummy_swing(self)

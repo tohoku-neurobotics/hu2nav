@@ -22,7 +22,7 @@ from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
 from rsl_rl.runners import DistillationRunner, OnPolicyRunner
 import importlib.metadata as metadata
 
-TASK = {"walk_wide": "VAIMP-WalkWide"}.get(args.mode, "VAIMP") + ("-v0" if args.teacher else "-Distill-v0")
+TASK = {"walk_blend": "VAIMP-WalkBlend", "run_blend": "VAIMP-RunBlend"}.get(args.mode, "VAIMP") + ("-v0" if args.teacher else "-Distill-v0")
 cfg = parse_env_cfg(TASK, device="cuda:0", num_envs=1)
 if args.mode == "run":
     cfg.motion_prim_cfg.motion_data_filenames = {"run_loop": "modified_run-hug.npz"}

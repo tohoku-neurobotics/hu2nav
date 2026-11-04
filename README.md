@@ -54,15 +54,16 @@ maps and base linear velocity (LSTM). The students are what navigation uses.
 - run: the same two commands after switching the reference in `VAIMPEnvCfg.__post_init__`
   (`vaimp_env_cfg.py`, `motion_data_filenames`) from `"walkslow_loop": "resampled_walkslow_loop_reduce.npz"`
   to `"run_loop": "modified_run-hug.npz"`
-- wide walk (reference `resampled_walkslow_loop_wide.npz`, wider stance, also turns in place; the narrow walk
-  makes the feet collide when it turns in place). `VAIMP-WalkWide-Sym-v0` continues a teacher with left/right
-  symmetry augmentation and mirror loss
+- deployed speed-blend gaits (walk and run that also turn in place; the narrow walk makes the feet collide when it
+  turns in place). References `resampled_walkslow_loop_wide_blend_taper_armfix.npz` / `modified_run-hug_blend.npz`
+  are built by `scripts_loco/make_speed_blend_reference.py` and `scripts_loco/fix_reference_arms.py`
   ```bash
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkWide-v0 --max_iterations 15000
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkWide-Sym-v0 --resume --load_run <run> --checkpoint model_N.pt --max_iterations 5000
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkWide-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp_walk_wide/<run>/model_N.pt
+  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkBlend-v0 --max_iterations 12000
+  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkBlend-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp/<run>/model_N.pt
+  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-RunBlend-v0 --max_iterations 12000
+  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-RunBlend-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp/<run>/model_N.pt
   ```
-Logs: `logs/rsl_rl/{vaimp,vaimp_distill,vaimp_walk_wide,vaimp_walk_wide_distill}/`. Without `--teacher_checkpoint`,
+Logs: `logs/rsl_rl/{vaimp,vaimp_distill}/`. Without `--teacher_checkpoint`,
 distillation uses the teacher hardcoded in `scripts_loco/rsl_rl/train.py`.
 
 ### 2. Navigation pre-training (2D crowd simulator only, no Isaac Sim)

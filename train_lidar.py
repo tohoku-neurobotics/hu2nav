@@ -23,7 +23,7 @@ parser.add_argument("--video_length", type=int, default=200, help="Length of the
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=128, help="Number of environments to simulate.")
 # VAIMP-Nav-RunBlend-Distill-v0: run-blend student, VAIMP-Nav-WalkBlend-Distill-v0: walk-blend taper student
-# (older: VAIMP-Nav-Run-Distill-v0 run student, VAIMP-Nav-WalkWide-Distill-v0 wide-walk student)
+# (older: VAIMP-Nav-Run-Distill-v0 run student)
 parser.add_argument("--task", type=str, default="VAIMP-Nav-WalkBlend-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
@@ -190,9 +190,6 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     student_checkpoints = {
         # run with turning-aware imitation (the previously deployed run nav policy was trained on this)
         "VAIMP-Nav-Run-Distill-v0": ("vaimp_distill", "2026-10-01_15-28-35_run", "model_14999.pt"),
-        # wide walk, up to 0.5 m/s, 0.7 rad/s
-        "VAIMP-Nav-WalkWide-Distill-v0":
-            ("vaimp_walk_wide_distill", "2026-10-23_17-22-18_walk_wide_nav_flat_student", "model_14999.pt"),
         # run-blend quieter-contact student (teacher 2026-11-02 contact2 fine-tune model_18258, feet contact-force
         # penalty -3e-3 / clip 2800 N; replaces 2026-10-31_08-45-47_run_blend_arm_student, chatter-free on
         # hardware but with loud landings)
