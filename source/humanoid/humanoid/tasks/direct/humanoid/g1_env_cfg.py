@@ -143,6 +143,18 @@ class G1FlatEnvCfg(DirectRLEnvCfg):
     action_space = 23
     observation_space = 81
     state_space = 0
+    # sim-to-real action latency randomization: each episode, every env draws d ~ U{lo..hi} and holds the previous
+    # joint target for the first d physics substeps of each policy step (decimation 4 -> 5 ms per substep; (0, 4)
+    # spans 0-20 ms, d = decimation being a constant one-policy-step delay). None disables. Added 2026-10-30 after
+    # the walk student chattered at 25 Hz on the G1 (a latency-driven limit cycle absent in sim).
+    action_delay_substeps = None
+
+    # sim-to-real actuator latency randomization: each episode, every env draws tau ~ U(lo, hi) seconds and the
+    # applied joint target follows the commanded one through a first-order lag (per-substep EMA with
+    # alpha = dt / (tau + dt)). Unlike the transport delay above, gait-frequency content passes nearly intact
+    # (tau = 20 ms: ~10 deg phase lag at 1.5 Hz) while ~25 Hz chatter is attenuated to ~30% with ~72 deg lag,
+    # so training stays easy but crisp high-frequency corrections stop paying off. None disables.
+    actuator_lag_tau_s = None
 
     # whether to normalize sensory observations
     normalize_sensory_observations = False

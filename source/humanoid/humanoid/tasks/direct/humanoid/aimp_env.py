@@ -37,6 +37,10 @@ class AIMPEnv(G1Env):
         # x and y-axis linear velocity, yaw angular velocity commands, one-hot motion primitive choice
         self.commands = torch.zeros(self.num_envs, 3 + self.motion_prim.num_motion_prims + 1, device=self.device)
 
+        # action dims (1 + position within the actuated joints, after the frequency action) of the arm joints,
+        # for the arm-specific action rate penalty (the G1 hardware chatter is arm-dominated)
+        self.arm_action_dims = [1 + self.actuated_joint_ids.index(i) for i in self.arm_ids]
+
         # Logging
         self.episode_sums = {
             key: torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
@@ -49,6 +53,7 @@ class AIMPEnv(G1Env):
                 "dof_torques_l2",
                 "dof_acc_l2",
                 "action_rate_l2",
+                "arm_action_rate_l2",
                 "frequency_action",
                 "base_height",
                 "flat_orientation",
@@ -164,12 +169,21 @@ class AIMPEnv(G1Env):
         # action rate
         action_rate = torch.sum(torch.square(self.actions - self.previous_actions), dim=1)
 
+        # arm action rate: the arms carry the 25 Hz hardware chatter, so their jitter is penalized extra
+        arm_action_rate = torch.sum(
+            torch.square((self.actions - self.previous_actions)[:, self.arm_action_dims]), dim=1
+        )
+
         # feet air time
         first_contact = self.contact_sensor.compute_first_contact(self.step_dt)[:, self.feet_ids]
         last_air_time = self.contact_sensor.data.last_air_time[:, self.feet_ids]
         feet_air_time = torch.sum((last_air_time - 0.5) * first_contact, dim=1)
-        # no reward for zero command
-        feet_air_time *= torch.norm(self.commands[:, :2], dim=1) > 0.1
+        # no reward for zero command; with feet_air_time_on_turn a turn-in-place command also counts as moving
+        # (otherwise short double-hops are free when turning, where the swing reference demands clearance)
+        moving = torch.norm(self.commands[:, :2], dim=1) > 0.1
+        if getattr(self.cfg, "feet_air_time_on_turn", False):
+            moving |= torch.abs(self.commands[:, 2]) > 0.1
+        feet_air_time *= moving
 
         # flat orientation
         flat_orientation = torch.sum(torch.square(self.robot.data.projected_gravity_b[:, :2]), dim=1)
@@ -187,7 +201,9 @@ class AIMPEnv(G1Env):
         ############ feet contact forces original ##############
         # feet contact forces
         max_contact_forces = torch.max(self.contact_sensor.data.net_forces_w_history[:, :, self.feet_ids, 2], dim=1)[0]
-        feet_contact_forces = torch.sum(torch.clip(max_contact_forces - 300.0, min=0, max=400.0), dim=1)  # 500 -> 300
+        feet_contact_forces = torch.sum(
+            torch.clip(max_contact_forces - self.cfg.feet_contact_force_threshold, min=0,
+                       max=self.cfg.feet_contact_force_clip), dim=1)  # threshold 500 -> 300
         ############ feet contact forces original ##############
 
         # feet slide
@@ -305,6 +321,7 @@ class AIMPEnv(G1Env):
             "dof_torques_l2": joint_torques * self.cfg.joint_torque_reward_scale * self.step_dt,
             "dof_acc_l2": joint_accel * self.cfg.joint_accel_reward_scale * self.step_dt,
             "action_rate_l2": action_rate * self.cfg.action_rate_reward_scale * self.step_dt,
+            "arm_action_rate_l2": arm_action_rate * self.cfg.arm_action_rate_reward_scale * self.step_dt,
             "frequency_action": frequency_action_magnitude * self.cfg.frequency_action_reward_scale * self.step_dt,
             "base_height": height_error * self.cfg.base_height_reward_scale * self.step_dt,
             "flat_orientation": flat_orientation * self.cfg.flat_orientation_reward_scale * self.step_dt,

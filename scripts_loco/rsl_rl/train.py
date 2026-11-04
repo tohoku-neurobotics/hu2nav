@@ -197,9 +197,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     if agent_cfg.algorithm.class_name == "Distillation":
         runner.load(teacher_checkpoint, load_cfg={'teacher': True})
         if agent_cfg.resume:
-            load_run = ""
-            load_checkpoint = ""
-            resume_path = os.path.join(log_root_path, load_run, load_checkpoint)
+            # continue distillation from --load_run/--checkpoint in this experiment's log directory (student
+            # weights only; the iteration count restarts, so set --max_iterations to the remaining budget)
+            resume_path = os.path.join(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
             print(f"[INFO]: Loading model checkpoint from: {resume_path}")
             # load previously trained model
             runner.load(resume_path, load_cfg={'student': True})

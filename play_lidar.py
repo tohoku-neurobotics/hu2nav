@@ -185,7 +185,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
     # the frozen run student (pre-trained teacher and student policy without terrain observation),
     # it turns in place without feet collision
-    loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
+    # loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
+    # loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-31_14-02-58_walk_blend_armfix_student/model_14999.pt"  # arm-fixed walk blend student
+    loco_path = "./logs/rsl_rl/vaimp_distill/2026-11-03_07-10-00_run_blend_contact_student/model_14999.pt"  # quieter-contact run student
 
     # *************** keep this checkpoint and do not remove ***********************
     # loco_path = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt'
@@ -221,7 +223,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # out_area_rate_train:  0.0
     # navigation time mean:  19.607708
     # navigation time std:  3.812114470943622
-    nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-06_11-19-46/model_4480"  # run student
+    # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-06_11-19-46/model_4480"  # run student
+    # walk-blend armfix nav, best of 255 (3-seed mean success 0.971, fall 0.0033; see checkpoint_selection_3seed.txt)
+    nav_path_prefix = "./logs/nav/humanoid_lidar/2026-11-01_15-23-57/model_1640"
     # create runner
     runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), device=args_cli.device, seed=args_cli.seed)
 
@@ -230,7 +234,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print('[INFO] Loading pre-trained navigation policy:', nav_warm_start_path)
         runner_nav.load_warm_start(nav_warm_start_path)
         # trajectories of the untrained (crowd-sim pre-trained) policy go next to it, not to the re-trained run
-        nav_path_prefix = os.path.splitext(nav_warm_start_path)[0] + "_with_run_student"
+        nav_path_prefix = os.path.splitext(nav_warm_start_path)[0] + "_with_run_contact_student"
     else:
         nav_path = nav_path_prefix + ".pt"  # current best
         print('[INFO] Loading re-trained navigation policy:', nav_path)

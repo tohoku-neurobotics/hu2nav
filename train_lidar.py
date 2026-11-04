@@ -22,8 +22,9 @@ parser.add_argument("--video", action="store_true", default=False, help="Record 
 parser.add_argument("--video_length", type=int, default=200, help="Length of the recorded video (in steps).")
 parser.add_argument("--video_interval", type=int, default=2000, help="Interval between video recordings (in steps).")
 parser.add_argument("--num_envs", type=int, default=128, help="Number of environments to simulate.")
-# VAIMP-Nav-Run-Distill-v0: run student, VAIMP-Nav-WalkWide-Distill-v0: wide-walk student
-parser.add_argument("--task", type=str, default="VAIMP-Nav-WalkWide-Distill-v0", help="Name of task, w/o Distill.")
+# VAIMP-Nav-RunBlend-Distill-v0: run-blend student, VAIMP-Nav-WalkBlend-Distill-v0: walk-blend taper student
+# (older: VAIMP-Nav-Run-Distill-v0 run student, VAIMP-Nav-WalkWide-Distill-v0 wide-walk student)
+parser.add_argument("--task", type=str, default="VAIMP-Nav-WalkBlend-Distill-v0", help="Name of task, w/o Distill.")
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=True, help="Load pre-trained navigation policy as warm-start.")
@@ -180,17 +181,31 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         env_loco = gym.wrappers.RecordVideo(env_loco, **video_kwargs)
 
     env_loco = LocoEnvWrapper(env_loco, clip_actions=agent_cfg.clip_actions)
-    # the frozen wide-walk student, it turns in place without feet collision (the run student: "vaimp_distill")
-    teacher_student_policy_root_path = os.path.join("logs", "rsl_rl", "vaimp_walk_wide_distill")
-   
-    # *************** keep this checkpoint and do not remove ***********************
-    # teacher_student_load_run = '2026-05-02_10-50-02'
-    # teacher_student_load_checkpoint = 'model_11600.pt'  # walk original
-    # teacher_student_load_run = '2026-10-01_15-28-35_run'  # run with turning-aware imitation
-    # teacher_student_load_checkpoint = 'model_14999.pt'
-    teacher_student_load_run = '2026-10-23_17-22-18_walk_wide_nav_flat_student'  # wide walk, up to 0.5 m/s, 0.7 rad/s
-    teacher_student_load_checkpoint = 'model_14999.pt'
-    # *************** keep this checkpoint and do not remove ***********************
+    # the frozen locomotion student matching each nav task's reference; the run directories exist under the same
+    # relative paths on the local PC and the server, so this file runs unchanged on both
+    # *************** keep these checkpoints and do not remove ***********************
+    # ('vaimp_distill', '2026-05-02_10-50-02', 'model_11600.pt')  # walk original
+    # ('vaimp_walk_wide_distill', '2026-10-23_17-22-18_walk_wide_nav_flat_student', 'model_14999.pt')  # wide walk
+    # *************** keep these checkpoints and do not remove ***********************
+    student_checkpoints = {
+        # run with turning-aware imitation (the previously deployed run nav policy was trained on this)
+        "VAIMP-Nav-Run-Distill-v0": ("vaimp_distill", "2026-10-01_15-28-35_run", "model_14999.pt"),
+        # wide walk, up to 0.5 m/s, 0.7 rad/s
+        "VAIMP-Nav-WalkWide-Distill-v0":
+            ("vaimp_walk_wide_distill", "2026-10-23_17-22-18_walk_wide_nav_flat_student", "model_14999.pt"),
+        # run-blend quieter-contact student (teacher 2026-11-02 contact2 fine-tune model_18258, feet contact-force
+        # penalty -3e-3 / clip 2800 N; replaces 2026-10-31_08-45-47_run_blend_arm_student, chatter-free on
+        # hardware but with loud landings)
+        "VAIMP-Nav-RunBlend-Distill-v0":
+            ("vaimp_distill", "2026-11-03_07-10-00_run_blend_contact_student", "model_14999.pt"),
+        # walk-blend arm-fixed student (resampled_walkslow_loop_wide_blend_taper_armfix.npz, teacher
+        # 2026-10-31 armfix fine-tune model_11999; replaces 2026-10-29_07-28-29_walk_blend_student whose
+        # arm corrections chattered on hardware)
+        "VAIMP-Nav-WalkBlend-Distill-v0":
+            ("vaimp_distill", "2026-10-31_14-02-58_walk_blend_armfix_student", "model_14999.pt"),
+    }
+    exp_dir, teacher_student_load_run, teacher_student_load_checkpoint = student_checkpoints[args_cli.task]
+    teacher_student_policy_root_path = os.path.join("logs", "rsl_rl", exp_dir)
     teacher_student_checkpoint = os.path.join(teacher_student_policy_root_path, teacher_student_load_run, teacher_student_load_checkpoint)
 
     loco = NavLocomotion(env_loco, env_cfg, agent_cfg, teacher_student_checkpoint, args_cli.device)
@@ -212,8 +227,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), log_dir=log_dir_nav, 
                                         device=args_cli.device, seed=args_cli.seed)
     if args_cli.nav_warm_start:
-        # nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-06-26_11-13-55/model_2580.pt"
-        nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-09-03_14-26-05/model_2500.pt"
+        nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-06-26_11-13-55/model_2580.pt"
+        # nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-09-03_14-26-05/model_2500.pt"
         print('[INFO] Loading pre-trained navigation policy:', nav_warm_start_path)
         runner_nav.load_warm_start(nav_warm_start_path)
     else:

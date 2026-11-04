@@ -266,6 +266,134 @@ gym.register(
     },
 )
 
+# The wide walk teacher on the speed-blend reference (slow bins step in place at the native cadence, speeds
+# 0-1.89 m/s; scripts_loco/make_speed_blend_reference.py), single stage, with symmetry
+gym.register(
+    id="VAIMP-WalkWideBlend-Sym-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideBlendEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWideSymPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkWideBlendLift-Sym-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideBlendLiftEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWideSymPPORunnerCfg",
+    },
+)
+
+# From-scratch stage without symmetry (the sym runner is unproven from scratch and its docstring says "meant for
+# resuming"; 2026-10-27_11-17-08 with it collapsed). Train this first, then resume with
+# VAIMP-WalkWideBlendLift-Sym-v0 for the mirror fine-tune.
+gym.register(
+    id="VAIMP-WalkWideBlendLift-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideBlendLiftEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWidePPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkWideBlend-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkWideBlendEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPWalkWidePPORunnerCfg",
+    },
+)
+
+# The run teacher on the speed-blend run reference (slow bins jog in place at the native cadence, speeds 0-3.2 m/s)
+gym.register(
+    id="VAIMP-RunBlend-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRunBlendEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-RunBlend-Distill-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRunBlendDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughDistillationRunnerRecurrentCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-RunBlend-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRunBlendEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPPPORunnerCfg",
+    },
+)
+
+# The walk teacher on the tapered speed-blend wide-walk reference: the run-blend teacher recipe verbatim (plain
+# VAIMPEnvCfg + reference swap), with the slow bins' in-place cadence quickened to the run's proven 0.80 s cycle
+gym.register(
+    id="VAIMP-WalkBlend-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkBlendEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkBlend-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkBlendEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:VAIMPPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkBlend-Distill-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkBlendDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughDistillationRunnerRecurrentCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-WalkBlend-Distill-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPWalkBlendDistillEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughDistillationRunnerRecurrentCfg",
+    },
+)
+
+gym.register(
+    id="VAIMP-RunBlend-Distill-Play-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPRunBlendDistillEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughDistillationRunnerRecurrentCfg",
+    },
+)
+
 # Symmetric mummy walk (resampled_mummy_walk_sym.npz), commands up to 0.5 m/s and 1.0 rad/s, teacher and student
 gym.register(
     id="VAIMP-Mummy-v0",
@@ -408,6 +536,28 @@ gym.register(
     disable_env_checker=True,
     kwargs={
         "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPNavWalkWideDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughNavDistillationRunnerRecurrentCfg",
+    },
+)
+
+# Navigation with the frozen run-blend student (speed-blend run reference, slow bins jog in place)
+gym.register(
+    id="VAIMP-Nav-RunBlend-Distill-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPNavRunBlendDistillEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughNavDistillationRunnerRecurrentCfg",
+    },
+)
+
+# Navigation with the frozen walk-blend taper student (wide stance, 0.80 s in-place cycle)
+gym.register(
+    id="VAIMP-Nav-WalkBlend-Distill-v0",
+    entry_point=f"{__name__}.vaimp_env:VAIMPEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.vaimp_env_cfg:VAIMPNavWalkBlendDistillEnvCfg",
         "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:G1RoughNavDistillationRunnerRecurrentCfg",
     },
 )

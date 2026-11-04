@@ -130,12 +130,18 @@ class AIMPEnvCfg(G1FlatEnvCfg):
     joint_torque_reward_scale = -1.0e-4
     joint_accel_reward_scale = -5.0e-7
     action_rate_reward_scale = -0.1
+    # extra action-rate penalty on the arm joints only (the G1 hardware chatter is arm-dominated), 0 disables
+    arm_action_rate_reward_scale = 0.0
     frequency_action_reward_scale = -2.5
     flat_orientation_reward_scale = -3.0
 
     # Extra regularization rewards
     ang_vel_reward_scale = -0.15
     feet_contact_force_reward_scale = -1.0e-3
+    # penalized force is clip(peak_Fz - threshold, 0, clip) per foot: beyond threshold+clip the penalty is
+    # constant (no gradient), so clip must exceed the gait's real peaks for the penalty to shape landings
+    feet_contact_force_threshold = 300.0
+    feet_contact_force_clip = 400.0
     feet_slide_reward_scale = -0.25
     undesired_contact_reward_scale = -1.0  # Only applicable when using the G1 model with full collisions
 
@@ -287,6 +293,8 @@ class AIMPEnvCfg_PLAY(AIMPEnvCfg):
 
         # disable randomization for play
         self.observation_noises.enable = False
+        self.action_delay_substeps = None
+        self.actuator_lag_tau_s = None
 
         # remove random pushing
         self.events.base_external_force_torque = None
