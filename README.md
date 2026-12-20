@@ -1,6 +1,6 @@
 # HU2NUT: Human-Aware Humanoid Navigation Over Uneven Terrain via Hierarchical Deep Reinforcement Learning
 
-[Paper (arXiv:2612.12609)](https://arxiv.org/abs/2612.12609) | [Project page](https://hu2nut.github.io) | [Video](https://youtu.be/n2JmWolG69w)
+[Paper (arXiv:2612.12609)](https://arxiv.org/abs/2612.12609) | [Project page](https://tohoku-neurobotics.github.io/hu2nut.github.io/) | [Video](https://youtu.be/n2JmWolG69w)
 
 HU2NUT is a hierarchical deep reinforcement learning framework for human-aware navigation of a
 Unitree G1 humanoid over uneven terrain. A high-level **navigation policy** (5 Hz, outputs linear
