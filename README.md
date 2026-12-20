@@ -53,7 +53,8 @@ python setup.py build_ext --inplace
 ```
 
 ### G1 USD model and reference motions
-Download the G1 USD model and the reference trajectories for imitation learning, put them into
+Please contact us to request the USD model and reference motions.
+Put the G1 USD model and the reference trajectories for imitation learning into
 `source/humanoid/humanoid/robots/g1_usd` and `source/humanoid/humanoid/references`, and update the
 two hardcoded absolute paths:
 - `modules/motion_prim.py`: `motion_data_dir`
