@@ -36,10 +36,11 @@ pip install -e .                              # makes environment/, policy/, lea
   python setup.py build
   python setup.py install
   ```
-- SFM — our modified version of [PySocialForce](https://github.com/yuxiang-gao/PySocialForce)
-  (MIT) is included in `third_party/PySocialForce`; install that one, not the upstream package:
+- SFM — install [PySocialForceWei](https://github.com/zw199502/PySocialForceWei), our modified
+  version of [PySocialForce](https://github.com/yuxiang-gao/PySocialForce), not the upstream package:
   ```bash
-  cd third_party/PySocialForce
+  git clone https://github.com/zw199502/PySocialForceWei.git
+  cd PySocialForceWei
   pip install -e '.[test,plot]'
   # remove numpy>=1.19 from requirements.txt to avoid a conflict
   pip install lark
