@@ -7,7 +7,7 @@ import os
 
 import torch
 
-from learn.env_wrapper import GaitView, gait_view_indices
+from learn.env_wrapper import GaitView, LocoEnvWrapper, gait_view_indices
 from learn.runners import DistillationRunnerLoco
 
 PRIM_ID = 0  # the navigation envs hold a single motion primitive
@@ -72,3 +72,85 @@ class NavLocomotion:
     def humanoid_obs(self, obs):
         """Locomotion observation for the navigation policy (without the gait block)."""
         return obs["policy"][:, self.humanoid_obs_indices]
+
+
+class StockLocoEnvWrapper(LocoEnvWrapper):
+    """LocoEnvWrapper for manager-based Isaac Lab tasks: adds the robot_pose extras the direct envs provide."""
+
+    def _pose_extras(self, extras):
+        robot = self.unwrapped.scene["robot"]
+        xy_w = robot.data.root_pos_w[:, :2]
+        w, x, y, z = robot.data.root_quat_w.unbind(-1)
+        yaw_w = torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        extras["robot_pose"] = torch.cat((xy_w, yaw_w.unsqueeze(-1)), dim=1)
+        extras["robot_pose_full"] = torch.cat((robot.data.root_pos_w, robot.data.root_quat_w), dim=1)
+        return extras
+
+    def reset(self):
+        obs, extras = super().reset()
+        return obs, self._pose_extras(extras)
+
+    def step(self, actions):
+        obs, rew, terminated, truncated, extras = super().step(actions)
+        return obs, rew, terminated, truncated, self._pose_extras(extras)
+
+
+class NavLocomotionStock:
+    """Frozen stock Isaac Lab rough-terrain policy (manager-based task, MLP) driven by navigation commands.
+
+    Mirrors NavLocomotion's interface. The env cfg (G1RoughWalkCmdNavEnvCfg) freezes the command manager
+    with zero ranges, so the buffer writes here are authoritative and a reset env stands still until the
+    next navigation command. The humanoid view handed to the navigation policy is zeros: the decoupled
+    (warm-start) navigation policy's humanoid encoder is zeroed by load_warm_start, so the content never
+    reaches the action — the width only keeps the architecture identical to the student-based rows.
+    """
+
+    HUMANOID_OBS_DIM = 105  # the students' gait-stripped locomotion observation width
+
+    def __init__(self, env_loco, agent_cfg, checkpoint: str, device):
+        from rsl_rl.runners import OnPolicyRunner
+
+        self.env = env_loco
+        self.device = device
+        self.num_envs = env_loco.num_envs
+        self.humanoid_obs_dim = self.HUMANOID_OBS_DIM
+        self.runner = OnPolicyRunner(env_loco, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
+        if not os.path.isfile(checkpoint):
+            raise FileNotFoundError(f"stock locomotion checkpoint not found: '{checkpoint}'")
+        print(f"[INFO] Loading stock locomotion policy checkpoint from: {checkpoint}")
+        self.runner.load(checkpoint)
+        self.policy = self.runner.get_inference_policy(device=device)
+        self.commands_loco = torch.zeros(self.num_envs, 3, device=device)
+        # the frozen command-manager buffer, written in place
+        self._cmd = env_loco.unwrapped.command_manager.get_command("base_velocity")
+
+    def reset(self):
+        """Standing still; returns the observations."""
+        self.commands_loco[:] = 0.0
+        self._cmd[:] = 0.0
+        return self.env.get_observations().to(self.device)
+
+    def command(self, commands_nav):
+        """Apply (vx, vy, wz) navigation commands; returns the observations."""
+        self.commands_loco = commands_nav.clone()
+        self._cmd[:] = self.commands_loco
+        return self.env.get_observations().to(self.device)
+
+    def act(self, obs):
+        return self.policy(obs)
+
+    def handle_dones(self, dones_step, dones_since_command, obs):
+        """Stop finished episodes until the next navigation command (the MLP has no recurrent state)."""
+        if not torch.any(dones_step):
+            return obs
+        self.commands_loco[dones_since_command, :] = 0.0
+        self._cmd[:] = self.commands_loco
+        return self.env.get_observations().to(self.device)
+
+    def hidden_state(self):
+        """Zeros: no recurrent state; keeps the navigation input layout of the student-based rows."""
+        return torch.zeros(self.num_envs, HIDDEN_SIZE, device=self.device)
+
+    def humanoid_obs(self, obs):
+        """Zeros (inert under the warm-start navigation policy; see class docstring)."""
+        return torch.zeros(self.num_envs, self.humanoid_obs_dim, device=self.device)

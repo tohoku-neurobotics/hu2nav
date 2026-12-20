@@ -15,6 +15,7 @@ from .velocity_env_cfg_isaaclab import LocomotionVelocityRoughEnvCfg
 # Pre-defined configs
 ##
 from humanoid.robots.unitree import UNITREE_G1_23DOF_CFG
+from .terrains import ROUGH_TERRAINS_CFG as VAIMP_ROUGH_TERRAINS_CFG
 
 
 @configclass
@@ -159,5 +160,65 @@ class G1RoughEnvCfg_PLAY(G1RoughEnvCfg):
         # disable randomization for play
         self.observations.policy.enable_corruption = False
         # remove random pushing
+        self.events.base_external_force_torque = None
+        self.events.push_robot = None
+
+from isaaclab_tasks.manager_based.locomotion.velocity.config.g1.rough_env_cfg import (  # noqa: E402
+    G1RoughEnvCfg as IsaacLabG1RoughEnvCfg,
+    G1RoughEnvCfg_PLAY as IsaacLabG1RoughEnvCfg_PLAY,
+)
+
+
+@configclass
+class G1RoughWalkCmdEnvCfg(IsaacLabG1RoughEnvCfg):
+    """Pure-RL paper baseline: Isaac Lab's OWN stock G1 rough task (isaaclab_tasks config.g1
+    G1RoughEnvCfg — stock rewards/PPO and the stock G1_MINIMAL_CFG asset, 23 body DOFs + hand joints),
+    NOT the adapted in-repo G1RoughEnvCfg above. Unchanged except that it trains on the VAIMP walk
+    terrain and the walk teacher's velocity commands (VAIMPEnvCfg: vx 0-1 m/s, vy 0, wz +-1 rad/s,
+    heading tracking for 70% of the envs, resampled every 0.2-4 s)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        # terrain as the walk teacher (the parent enabled curriculum on the stock generator, so re-enable here)
+        self.scene.terrain.terrain_generator = VAIMP_ROUGH_TERRAINS_CFG.replace(curriculum=True)
+        # commands as the walk teacher
+        self.commands.base_velocity.ranges.lin_vel_x = (0.0, 1.0)
+        self.commands.base_velocity.ranges.lin_vel_y = (0.0, 0.0)
+        self.commands.base_velocity.ranges.ang_vel_z = (-1.0, 1.0)
+        self.commands.base_velocity.rel_heading_envs = 0.7
+        self.commands.base_velocity.resampling_time_range = (0.2, 4.0)
+
+
+@configclass
+class G1RoughWalkCmdEnvCfg_PLAY(IsaacLabG1RoughEnvCfg_PLAY):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.terrain.terrain_generator = VAIMP_ROUGH_TERRAINS_CFG.replace(
+            num_rows=5, num_cols=5, curriculum=False
+        )
+
+
+@configclass
+class G1RoughWalkCmdNavEnvCfg(IsaacLabG1RoughEnvCfg):
+    """The stock-recipe policy as the frozen low level of the decoupled navigation baselines (dwa-stock,
+    stock-decoupled). Eval conditions mirror VAIMPNavDistillEnvCfg: full walk terrain without curriculum,
+    random spawn over the grid, 50 s episodes, no observation noise and no pushes. The command manager is
+    frozen (zero ranges, never resampled) so the navigation loop's direct buffer writes are authoritative;
+    a reset env stands still until the next navigation command."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.terrain.terrain_generator = VAIMP_ROUGH_TERRAINS_CFG.replace(curriculum=False)
+        self.scene.terrain.max_init_terrain_level = None
+        self.episode_length_s = 50.0  # same as the navigation time limit
+        bv = self.commands.base_velocity
+        bv.resampling_time_range = (1.0e9, 1.0e9)
+        bv.rel_heading_envs = 0.0
+        bv.rel_standing_envs = 0.0
+        bv.ranges.lin_vel_x = (0.0, 0.0)
+        bv.ranges.lin_vel_y = (0.0, 0.0)
+        bv.ranges.ang_vel_z = (0.0, 0.0)
+        bv.ranges.heading = (0.0, 0.0)
+        self.observations.policy.enable_corruption = False
         self.events.base_external_force_torque = None
         self.events.push_robot = None

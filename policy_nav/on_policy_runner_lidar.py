@@ -68,16 +68,20 @@ class OnPolicyRunner:
         self.lidar_shape = self.env.observation_space["lidar"].shape
         self.save_eval = []
 
-        actor_critic = ActorCritic(self.lidar_shape, 
-                                   self.goal_action_dim, 
+        # action bounds from the env ([0.5, 1.0] for env.py; [1.0, 1.0] for env_fast.py)
+        actor_critic = ActorCritic(self.lidar_shape,
+                                   self.goal_action_dim,
                                    self.robot_state_dim,
-                                   self.obstacle_state_dim, 
-                                   self.num_actions).to(self.device)
+                                   self.obstacle_state_dim,
+                                   self.num_actions,
+                                   v_max=float(self.env.action_space.high[0]),
+                                   omega_max=float(self.env.action_space.high[1])).to(self.device)
         
         self.alg = PPO(actor_critic, device=self.device)
         self.num_steps_per_env = 128    # if nav time step is 0.2s,
         self.save_interval = 20  # how many iterations to save
-        self.num_obstacles = 7  # set it as env.py
+        # obstacle slot count from the env (7 for env.py, 13 for env_generalization_eval.py)
+        self.num_obstacles = self.env.observation_space["obstacles"].shape[0]
 
         # init storage and model
         self.alg.init_storage(self.env.num_envs, self.num_steps_per_env, self.num_obstacles,

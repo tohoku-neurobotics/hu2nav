@@ -256,16 +256,17 @@ class G1RoughEnv(DirectRLEnv):
         # termination
         termination = self.died.clone().float()
 
-        # yaw rate tracking
-        yaw_rate_error = torch.abs(self.commands[:, 2] - self.robot.data.root_ang_vel_w[:, 2])
-        yaw_rate_error = self.linear_tolerance_fn(yaw_rate_error, 0.05, 1.0, 0.001)
+        # yaw rate tracking (exp kernel as in the AIMP teachers; the linear tolerance with its 1.0-1.5 margins paid
+        # a standing robot ~60% of the tracking reward, making standing still the optimum under pure RL)
+        yaw_rate_error = torch.square(self.commands[:, 2] - self.robot.data.root_ang_vel_w[:, 2])
+        yaw_rate_error = torch.exp(-yaw_rate_error / 0.25)
 
         # linear velocity tracking
         vel_yaw = math_utils.quat_apply_inverse(
             math_utils.yaw_quat(self.robot.data.root_quat_w), self.robot.data.root_lin_vel_w[:, :3]
         )
-        lin_vel_error = torch.sum(torch.abs(self.commands[:, :2] - vel_yaw[:, :2]), dim=1)
-        lin_vel_error = self.linear_tolerance_fn(lin_vel_error, 0.05, 1.5, 0.001)
+        lin_vel_error = torch.sum(torch.square(self.commands[:, :2] - vel_yaw[:, :2]), dim=1)
+        lin_vel_error = torch.exp(-lin_vel_error / 0.25)
 
         # z velocity tracking
         z_vel_error = torch.square(self.robot.data.root_lin_vel_b[:, 2])
@@ -279,10 +280,15 @@ class G1RoughEnv(DirectRLEnv):
         # action rate
         action_rate = torch.sum(torch.square(self.actions - self.previous_actions), dim=1)
 
-        # feet air time
-        first_contact = self.contact_sensor.compute_first_contact(self.step_dt)[:, self.feet_ids]
-        last_air_time = self.contact_sensor.data.last_air_time[:, self.feet_ids]
-        feet_air_time = torch.sum((last_air_time - 0.5) * first_contact, dim=1)
+        # feet air time: reward single stance up to 0.4 s per foot (the event-based (last_air_time - 0.5) form
+        # taxes every normal 0.3-0.45 s humanoid swing, penalizing stepping itself)
+        air_time = self.contact_sensor.data.current_air_time[:, self.feet_ids]
+        contact_time = self.contact_sensor.data.current_contact_time[:, self.feet_ids]
+        in_contact = contact_time > 0.0
+        in_mode_time = torch.where(in_contact, contact_time, air_time)
+        single_stance = torch.sum(in_contact.int(), dim=1) == 1
+        feet_air_time = torch.min(torch.where(single_stance.unsqueeze(-1), in_mode_time, 0.0), dim=1)[0]
+        feet_air_time = torch.clamp(feet_air_time, max=0.4)
         # no reward for zero command
         feet_air_time *= torch.norm(self.commands[:, :2], dim=1) > 0.1
 

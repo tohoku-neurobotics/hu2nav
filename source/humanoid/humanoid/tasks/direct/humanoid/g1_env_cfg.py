@@ -457,7 +457,7 @@ class G1RoughEnvCfg(G1FlatEnvCfg):
 
     yaw_rate_reward_scale = 5.0
     lin_vel_reward_scale = 5.0
-    feet_air_time_reward_scale = 25.0
+    feet_air_time_reward_scale = 2.0  # single-stance time clamped at 0.4 s -> at most ~0.8/s, a tiebreaker below tracking
     base_height_reward_scale = 0.0
 
     z_vel_reward_scale = -0.0
@@ -480,7 +480,7 @@ class G1RoughEnvCfg(G1FlatEnvCfg):
     # Visual AI-MP-specific rewards
     feet_stumble_reward_scale = -1.0  # -3.0
     feet_at_edge_reward_scale = -15.0
-    cheat_reward_scale = -2.0
+    cheat_reward_scale = -1.0  # with the sharper exp tracking kernels, -2.0/s can flip early returns negative (termination penalty is 0, so negative income rewards falling)
     airborne_reward_scale = -1.0
 
     # Visualization
@@ -553,8 +553,13 @@ class G1RoughEnvCfg(G1FlatEnvCfg):
             }
         )
 
-        # resample
-        self.events.resample_commands.interval_range_s = (0.4, 5)
+        # pure-RL baseline against the VAIMP teachers: mirror their command regime so the comparison is fair and
+        # the gait can settle between commands (AIMP uses a fixed 5 s hold; 0.4 s re-sampled the command before a
+        # single step finished), with the same share of direct yaw-rate commands (what the evals track) and of
+        # standing-still episodes
+        self.events.resample_commands.interval_range_s = (5, 5)
+        self.commands.heading_tracking_envs_prob = 0.7
+        self.commands.standing_still_envs_prob = 0.1
 
         self.events.push_robot = EventTerm(
             func=mdp.push_by_setting_velocity,

@@ -9,11 +9,13 @@ from .encoder_lidar import EncoderLidar
 from .encoder_obstacles import EncoderObstacles
 
 class ActorCritic(nn.Module):
-    def __init__(self, lidar_shape, goal_action_dim, robot_state_dim, obstacle_state_dim, num_actions, 
-                       activation="elu", init_noise_std=1.0,):
+    def __init__(self, lidar_shape, goal_action_dim, robot_state_dim, obstacle_state_dim, num_actions,
+                       activation="elu", init_noise_std=1.0, v_max=0.5, omega_max=1.0):
         super().__init__()
 
         self.activation = get_activation(activation)
+        self.v_max = v_max
+        self.omega_max = omega_max
 
         self.encoder_lidar_out_dim = 64
         self.goal_action_dim = goal_action_dim
@@ -87,8 +89,8 @@ class ActorCritic(nn.Module):
         self.distribution = Normal(mean, mean * 0.0 + std)
 
     def scale_action(self, raw_action):
-        v_max = 0.5
-        omega_max = 1.0
+        v_max = self.v_max
+        omega_max = self.omega_max
         # split
         raw_v     = raw_action[..., 0]
         raw_omega = raw_action[..., 1]

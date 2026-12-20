@@ -193,8 +193,9 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # loco_path = "./logs/rsl_rl/vaimp_distill/2026-09-06_08-20-52/model_14980.pt"  # walk mask 0.7
     # loco_path = "./logs/rsl_rl/vaimp_distill/2026-08-29_08-15-37_run_no_mask_1_0/model_14980.pt"  # run no mask 1.0
     # loco_path = "./logs/rsl_rl/vaimp_distill/2026-09-18_21-40-56_global_mask_v1/model_14920.pt"
-    # loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
-    loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-31_14-02-58_walk_blend_armfix_student/model_14999.pt"  # arm-fixed walk blend student
+    loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
+    # loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-31_14-02-58_walk_blend_armfix_student/model_14999.pt"  # arm-fixed walk blend student
+    # loco_path = "./logs/rsl_rl/vaimp_distill/2026-11-03_07-10-00_run_blend_contact_student/model_14999.pt"  # quieter-contact run blend student
 
     loco = NavLocomotion(env_loco, env_cfg, agent_cfg, loco_path, args_cli.device)
     # the navigation policy sees the locomotion observation without the gait block
@@ -215,7 +216,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # checkpoint_dir = './logs/nav/humanoid_lidar/2026-09-20_22-08-24_global_mask_v1_walk/'  # walk, original
     # checkpoint_dir = './logs/nav/humanoid_lidar/2026-10-06_11-19-46/'  # run student
     # checkpoint_dir = './logs/nav/humanoid_lidar/2026-11-01_15-23-57/'  # walk nav on arm-fixed walk blend student
-    checkpoint_dir = './logs/nav/humanoid_lidar/2026-11-01_15-23-57_candidates/'  # top-4 confirmation at new seeds
+    # checkpoint_dir = './logs/nav/humanoid_lidar/2026-11-01_15-23-57_candidates/'  # top-4 confirmation at new seeds
+    # checkpoint_dir = './logs/nav/humanoid_lidar/2026-11-04_21-34-43/'  # run-contact nav, all checkpoints
+    # checkpoint_dir = './logs/nav/humanoid_lidar/2026-11-04_21-34-43_candidates/'  # top-5 confirmation at new seeds
+    # checkpoint_dir = './logs/nav/humanoid_lidar/2026-10-06_11-19-46_run_chatter_zero_fall_candidates/'  # chatter nav low-fall candidates
+    checkpoint_dir = './logs/nav/humanoid_lidar/2026-11-26_20-55-44_unlock_humanoid/'  # no-warm-start ablation, all checkpoints
     all_files = glob.glob(os.path.join(checkpoint_dir, 'model_*.pt'))
 
     # 3. Sort them numerically based on the number inside the filename
@@ -394,14 +399,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                 timeout_rate_array = np.array(timeout_rate_list)
                 collision_rate_array = np.array(collision_rate_list)
                 log_training_rate = np.vstack((success_rate_array, fall_rate_array, timeout_rate_array, collision_rate_array))
-                np.savetxt(f'log_confirm_walk_armfix_seed{args_cli.seed}.txt', log_training_rate.T)
+                np.savetxt(f'log_sweep_unlock_seed{args_cli.seed}.txt', log_training_rate.T)
     success_rate_array = np.array(success_rate_list)
     fall_rate_array = np.array(fall_rate_list)
     timeout_rate_array = np.array(timeout_rate_list)
     collision_rate_array = np.array(collision_rate_list)
     log_training_rate = np.vstack((success_rate_array, fall_rate_array, timeout_rate_array, collision_rate_array))
     # the in-loop save only fires every save_interval checkpoints; write the complete table at the end
-    np.savetxt(f'log_confirm_walk_armfix_seed{args_cli.seed}.txt', log_training_rate.T)
+    np.savetxt(f'log_sweep_unlock_seed{args_cli.seed}.txt', log_training_rate.T)
 
     # close the simulator
     env_loco.close()

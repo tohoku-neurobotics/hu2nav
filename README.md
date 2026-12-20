@@ -1,80 +1,105 @@
-## Locomotion
+# HU2NUT: Human-Aware Humanoid Navigation Over Uneven Terrain via Hierarchical Deep Reinforcement Learning
+
+[Paper (arXiv:2612.12609)](https://arxiv.org/abs/2612.12609) | [Project page](https://hu2nut.github.io) | [Video](https://youtu.be/n2JmWolG69w)
+
+HU2NUT is a hierarchical deep reinforcement learning framework for human-aware navigation of a
+Unitree G1 humanoid over uneven terrain. A high-level **navigation policy** (5 Hz, outputs linear
+and angular velocity commands from sequential LiDAR scans) commands a low-level **locomotion
+policy** (50 Hz, imitation-guided, proprioception only). The two are coupled step by step: the
+navigation policy runs on a lightweight 2D crowd simulator while the locomotion policy runs the
+full-body G1 in Isaac Lab, and the simulated robot pose is fed back to the crowd simulator.
+
+This branch contains the three simulation training pipelines and their play/evaluation scripts:
+
+1. **Locomotion** — teacher–student training of the walk and run gaits in Isaac Lab.
+2. **Navigation pre-training in open space** — the navigation policy alone on the 2D crowd simulator.
+3. **Unified navigation in open space** — the extended navigation policy trained on top of the
+   frozen locomotion student in the coupled Isaac Lab + crowd simulation.
+
+Hardware deployment code is not included.
+
+## Installation
+
+Requirements: [Isaac Sim + Isaac Lab](https://isaac-sim.github.io/IsaacLab/) with
+`rsl-rl-lib>=3.0.1`, Python 3.11 (the Isaac Lab conda environment).
+
 ```bash
 pip install stable-baselines3[extra]
-python -m pip install -e source/humanoid
-pip install -e .
+python -m pip install -e source/humanoid      # Isaac Lab extension: registers the gym tasks
+pip install -e .                              # makes environment/, policy/, learn/, ... importable
 ```
 
-## human motion generator
-- [ORCA](https://github.com/sybrenstuvel/Python-RVO2)
-- install in anaconda env
+### Human motion models (crowd simulator)
+- [ORCA (Python-RVO2)](https://github.com/sybrenstuvel/Python-RVO2)
+  ```bash
+  git clone https://github.com/sybrenstuvel/Python-RVO2.git
+  cd Python-RVO2
+  pip install Cython
+  python setup.py build
+  python setup.py install
+  ```
+- [SFM (PySocialForce)](https://github.com/yuxiang-gao/PySocialForce)
+  ```bash
+  git clone https://github.com/yuxiang-gao/PySocialForce.git
+  cd PySocialForce
+  pip install -e '.[test,plot]'
+  # remove numpy>=1.19 from requirements.txt to avoid a conflict
+  pip install lark
+  ```
+
+### LiDAR raycaster (Cython)
 ```bash
-git clone https://github.com/sybrenstuvel/Python-RVO2.git
-cd Python-RVO2
-pip install Cython
-python setup.py build
-python setup.py install
-```
-- [SFM](https://github.com/yuxiang-gao/PySocialForce)
-- install in anaconda env
-```bash
-git git clone https://github.com/yuxiang-gao/PySocialForce.git
-cd PySocialForce
-pip install -e '.[test,plot]'
-# remove numpy>=1.19 from requirements.txt to avoid conflict
-pip install lark
-# run linting and tests
-pylint pysocialforce
-pytest tests/*.py
+cd C_library
+python setup.py build_ext --inplace
 ```
 
-## LiDAR scan generator
-- go to C_library
-- run `python setup.py build_ext --inplace`
+### G1 USD model and reference motions
+Download the G1 USD model and the reference trajectories for imitation learning, put them into
+`source/humanoid/humanoid/robots/g1_usd` and `source/humanoid/humanoid/references`, and update the
+two hardcoded absolute paths:
+- `modules/motion_prim.py`: `motion_data_dir`
+- `source/humanoid/humanoid/robots/unitree.py`: `UNITREE_MODEL_DIR`
 
-## g1 usd file and reference dataset
-- download reference trajectories for imitation learning and g1 usd file for isaacsim. put them into the corresponding folders as shown below
-- change motion_prim.py, `motion_data_dir = "/home/wei/humanoid_social_navigation/hierarchical_G1/source/humanoid/humanoid/references"`
-- change unitree.py, `UNITREE_MODEL_DIR = "/home/wei/humanoid_social_navigation/hierarchical_G1/source/humanoid/humanoid/robots/g1_usd"`
+## Training
 
-## Train
-
-Run every command from the repo root. Checkpoint paths of the frozen policies are hardcoded in the scripts
-(run timestamp + `model_N.pt`); update them when you switch runs.
+Run every command from the repo root. Checkpoint paths of frozen/pre-trained policies are
+hardcoded in the scripts (run timestamp + `model_N.pt`); update them when you switch runs.
 
 ### 1. Locomotion policies (teacher, then student)
-Stage 1 trains a teacher with privileged terrain maps, stage 2 distills it into a student without terrain
-maps and base linear velocity (LSTM). The students are what navigation uses.
+Stage 1 trains a teacher with privileged terrain maps; stage 2 distills it into an LSTM student
+that uses only proprioception (no terrain maps, no base linear velocity). The students are what
+navigation uses. The deployed gaits are the speed-blend pair (walk and run gaits that also turn in
+place). Their references `resampled_walkslow_loop_wide_blend_taper_armfix.npz` /
+`modified_run-hug_blend.npz` are built by `scripts_loco/make_speed_blend_reference.py` and
+`scripts_loco/fix_reference_arms.py`.
 
-- walk (reference `resampled_walkslow_loop_reduce.npz`)
-  ```bash
-  python scripts_loco/rsl_rl/train.py --headless --max_iterations 12000 --task VAIMP-v0
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp/<run>/model_N.pt
-  ```
-- run: the same two commands after switching the reference in `VAIMPEnvCfg.__post_init__`
-  (`vaimp_env_cfg.py`, `motion_data_filenames`) from `"walkslow_loop": "resampled_walkslow_loop_reduce.npz"`
-  to `"run_loop": "modified_run-hug.npz"`
-- deployed speed-blend gaits (walk and run that also turn in place; the narrow walk makes the feet collide when it
-  turns in place). References `resampled_walkslow_loop_wide_blend_taper_armfix.npz` / `modified_run-hug_blend.npz`
-  are built by `scripts_loco/make_speed_blend_reference.py` and `scripts_loco/fix_reference_arms.py`
-  ```bash
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkBlend-v0 --max_iterations 12000
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkBlend-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp/<run>/model_N.pt
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-RunBlend-v0 --max_iterations 12000
-  python scripts_loco/rsl_rl/train.py --headless --task VAIMP-RunBlend-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp/<run>/model_N.pt
-  ```
-Logs: `logs/rsl_rl/{vaimp,vaimp_distill}/`. Without `--teacher_checkpoint`,
-distillation uses the teacher hardcoded in `scripts_loco/rsl_rl/train.py`.
+```bash
+# walk gait
+python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkBlend-v0 --max_iterations 12000
+python scripts_loco/rsl_rl/train.py --headless --task VAIMP-WalkBlend-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp/<run>/model_N.pt
+# run gait
+python scripts_loco/rsl_rl/train.py --headless --task VAIMP-RunBlend-v0 --max_iterations 12000
+python scripts_loco/rsl_rl/train.py --headless --task VAIMP-RunBlend-Distill-v0 --teacher_checkpoint logs/rsl_rl/vaimp/<run>/model_N.pt
+```
 
-### 2. Navigation pre-training (2D crowd simulator only, no Isaac Sim)
+Logs: `logs/rsl_rl/{vaimp,vaimp_distill}/`. Without `--teacher_checkpoint`, distillation uses the
+teacher hardcoded in `scripts_loco/rsl_rl/train.py`.
+
+### 2. Navigation pre-training in open space (2D crowd simulator only, no Isaac Sim)
 ```bash
 python scripts_nav/train.py        # -> logs/run_xxx/crowd_navigation_lidar/
 ```
+The crowd simulator (`environment/env.py`) populates an open area with ORCA/SFM pedestrians and
+static obstacles; the policy observes stacked LiDAR scans and the goal.
 
-### 3. Hierarchical navigation training (navigation policy on top of the frozen students in Isaac Sim)
-Set the student (`teacher_student_load_run`) and the pre-trained warm start (`nav_warm_start_path`) in `train_lidar.py`, then
+### 3. Unified navigation in open space (navigation policy on top of the frozen student in Isaac Lab)
+The pre-trained navigation policy is extended with the locomotion-state inputs and trained in the
+coupled physics simulation. Set the locomotion student (`student_checkpoints`) and the pre-trained
+navigation initialization (`nav_warm_start_path`) in `train_lidar.py`, then
+
 ```bash
-python train_lidar.py --headless --task VAIMP-Nav-Run-Distill-v0        # run student
+python train_lidar.py --headless --task VAIMP-Nav-WalkBlend-Distill-v0    # on the walk student
+python train_lidar.py --headless --task VAIMP-Nav-RunBlend-Distill-v0    # on the run student
 ```
 -> `logs/nav/humanoid_lidar/<run>/`
 
@@ -88,24 +113,37 @@ python scripts_loco/rsl_rl/play_gaits.py --gait run --control script --terrain f
 python scripts_loco/rsl_rl/play_gaits.py --gait run --control script --headless --video   # -> logs/loco/play_gaits/<gait>/videos/
 python scripts_loco/rsl_rl/play_teacher.py --headless --video --script turn --checkpoint <teacher .pt>   # teacher turning in place
 ```
-Keyboard (click the viewport first): UP/DOWN forward speed +-0.1 m/s (0 to 1.0), LEFT/RIGHT yaw rate +-0.1 rad/s
-(-1.0 to 1.0, positive turns left), SPACE stop, N camera to the next robot. `--control script` repeats stand, walk,
-walk and turn, turn in place left/right, fast walk, stop. Other options: `--num_envs` (default 9), `--terrain rough|flat`,
-`--fast` (not real time), `--max_time <s>`, `--walk_checkpoint/--run_checkpoint`.
-The terminal prints the command and the measured velocity of the followed robot every second.
+Keyboard (click the viewport first): UP/DOWN forward speed ±0.1 m/s (0 to 1.0), LEFT/RIGHT yaw
+rate ±0.1 rad/s (−1.0 to 1.0, positive turns left), SPACE stop, N camera to the next robot.
+`--control script` repeats stand, walk, walk and turn, turn in place left/right, fast walk, stop.
+Other options: `--num_envs` (default 9), `--terrain rough|flat`, `--fast` (not real time),
+`--max_time <s>`, `--walk_checkpoint/--run_checkpoint`. The terminal prints the command and the
+measured velocity of the followed robot every second.
 
-### Navigation (Isaac Sim + crowd simulator, 500 episodes, success/collision/fall rates and navigation time)
+### Navigation (Isaac Sim + crowd simulator; 500 episodes with success/collision/fall rates and navigation time)
 ```bash
-python play_lidar.py --headless --task VAIMP-Nav-Run-Distill-v0        # trained run navigation policy
-python play_lidar.py --headless --task VAIMP-Nav-Run-Distill-v0 --nav_warm_start   # crowd-sim pre-trained policy only
-python play_lidar_dwa.py --headless --task VAIMP-Nav-Run-Distill-v0    # DWA baseline
-python scripts_nav/play.py                                             # pre-trained policy in the crowd simulator alone
+python play_lidar.py --headless --task VAIMP-Nav-RunBlend-Distill-v0     # unified navigation, run student
+python play_lidar.py --headless --task VAIMP-Nav-WalkBlend-Distill-v0   # unified navigation, walk student
+python play_lidar_dwa.py --headless --task VAIMP-Nav-RunBlend-Distill-v0   # DWA baseline
+python scripts_nav/play.py                                               # pre-trained policy in the crowd simulator alone
 ```
-The navigation checkpoint is `nav_path_prefix` in `play_lidar.py`. Drop `--headless` to watch, with fewer
-`--num_envs`. Trajectories are saved next to the checkpoint (`*_log_trajectories.npz`).
+The navigation checkpoint is `nav_path_prefix` in `play_lidar.py` (`--nav_checkpoint N` overrides
+the iteration). Drop `--headless` to watch, with fewer `--num_envs`. Trajectories are saved next
+to the checkpoint (`*_log_trajectories.npz`).
 
 ### Export for deployment
 - navigation policy: `play_lidar.py` writes TorchScript and ONNX to `<run>/exported/`
-- locomotion students to ONNX (from the stateless TorchScript students in `logs/deploy/` or a distillation checkpoint):
+- locomotion students to ONNX (from the stateless TorchScript students or a distillation checkpoint):
   `python scripts_loco/export_students_onnx.py <student_jit.pt> <student.onnx>` (needs `pip install onnxruntime`)
 - MuJoCo sim2sim check of a student: `scripts_loco/export_sim2sim.py`, `scripts_loco/sim2sim_mujoco.py`
+
+## Citation
+
+```bibtex
+@article{zhu2026hu2nut,
+  title={HU2NUT: Human-Aware Humanoid Navigation Over Uneven Terrain via Hierarchical Deep Reinforcement Learning},
+  author={Wei Zhu and Zhongkai Gu and Irfan Tito Kurniawan and Mitsuhiro Hayashibe},
+  journal={arXiv preprint arXiv:2612.12609},
+  year={2026},
+}
+```

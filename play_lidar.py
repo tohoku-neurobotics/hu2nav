@@ -28,6 +28,7 @@ parser.add_argument("--task", type=str, default="VAIMP-Nav-Run-Distill-v0", help
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=False, help="Load pre-trained navigation policy as warm-start.")
+parser.add_argument("--nav_checkpoint", type=int, default=None, help="Override the nav checkpoint iteration (model_N.pt in the task's default nav run directory).")
 
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -82,7 +83,7 @@ from rsl_rl.utils import check_nan
 
 from learn.runners import OnPolicyRunnerLoco, DistillationRunnerLoco
 from learn.env_wrapper import LocoEnvWrapper
-from learn.nav_locomotion import NavLocomotion
+from learn.nav_locomotion import NavLocomotion, NavLocomotionStock, StockLocoEnvWrapper
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -180,20 +181,33 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print_dict(video_kwargs, nesting=4)
         env_loco = gym.wrappers.RecordVideo(env_loco, **video_kwargs)
 
+    # the stock Isaac Lab locomotion baseline (manager-based task) as the frozen low level
+    stock_loco = "Rough-G1-Walk" in args_cli.task
+
     # wrap around environment for rsl-rl
-    env_loco = LocoEnvWrapper(env_loco, clip_actions=agent_cfg.clip_actions)
+    env_loco = (StockLocoEnvWrapper if stock_loco else LocoEnvWrapper)(env_loco, clip_actions=agent_cfg.clip_actions)
 
     # the frozen run student (pre-trained teacher and student policy without terrain observation),
     # it turns in place without feet collision
     # loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"   # run with turning-aware imitation
     # loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-31_14-02-58_walk_blend_armfix_student/model_14999.pt"  # arm-fixed walk blend student
-    loco_path = "./logs/rsl_rl/vaimp_distill/2026-11-03_07-10-00_run_blend_contact_student/model_14999.pt"  # quieter-contact run student
+    # loco_path = "./logs/rsl_rl/vaimp_distill/2026-11-03_07-10-00_run_blend_contact_student/model_14999.pt"  # quieter-contact run student
+    if stock_loco:
+        # stock Isaac Lab recipe retrained on the walk terrain and commands (logs/loco/tracking_eval/table_baselines.md)
+        loco_path = "./logs/rsl_rl_isaaclab/g1_rough_walkcmd/2026-11-08_22-26-50/model_2999.pt"
+    elif "WalkBlend" in args_cli.task:
+        loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-31_14-02-58_walk_blend_armfix_student/model_14999.pt"  # arm-fixed walk blend student
+    else:
+        loco_path = "./logs/rsl_rl/vaimp_distill/2026-10-01_15-28-35_run/model_14999.pt"  # run with turning-aware imitation (arm chatter on hardware)
 
     # *************** keep this checkpoint and do not remove ***********************
     # loco_path = './logs/rsl_rl/vaimp_distill/2026-05-02_10-50-02/model_11600.pt'
     # *************** keep this checkpoint and do not remove ***********************
 
-    loco = NavLocomotion(env_loco, env_cfg, agent_cfg, loco_path, args_cli.device)
+    if stock_loco:
+        loco = NavLocomotionStock(env_loco, agent_cfg, loco_path, args_cli.device)
+    else:
+        loco = NavLocomotion(env_loco, env_cfg, agent_cfg, loco_path, args_cli.device)
     # the navigation policy sees the locomotion observation without the gait block
     humanoid_shape = (loco.humanoid_obs_dim,)
     # write git state to logs
@@ -225,7 +239,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # navigation time std:  3.812114470943622
     # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-06_11-19-46/model_4480"  # run student
     # walk-blend armfix nav, best of 255 (3-seed mean success 0.971, fall 0.0033; see checkpoint_selection_3seed.txt)
-    nav_path_prefix = "./logs/nav/humanoid_lidar/2026-11-01_15-23-57/model_1640"
+    # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-11-01_15-23-57/model_1640"
+    # run-contact nav, best of 244 (3-seed mean success 0.971, fall 0.0007)
+    # nav_path_prefix = "./logs/nav/humanoid_lidar/2026-11-04_21-34-43/model_4580"
+    if "WalkBlend" in args_cli.task:
+        nav_path_prefix = "./logs/nav/humanoid_lidar/2026-11-01_15-23-57/model_1640"  # walk-blend-armfix nav
+    else:
+        # chatter run-nav table row (user-chosen 2026-11-08, lowest falls); previous anchor: same dir model_4480
+        nav_path_prefix = "./logs/nav/humanoid_lidar/2026-10-06_11-19-46_run_chatter_zero_fall/model_4400"  # run-nav PAPER row (restored 2026-12-02)
+    if args_cli.nav_checkpoint is not None:
+        nav_path_prefix = os.path.join(os.path.dirname(nav_path_prefix), f"model_{args_cli.nav_checkpoint}")
     # create runner
     runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), device=args_cli.device, seed=args_cli.seed)
 
@@ -234,13 +257,18 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print('[INFO] Loading pre-trained navigation policy:', nav_warm_start_path)
         runner_nav.load_warm_start(nav_warm_start_path)
         # trajectories of the untrained (crowd-sim pre-trained) policy go next to it, not to the re-trained run
-        nav_path_prefix = os.path.splitext(nav_warm_start_path)[0] + "_with_run_contact_student"
+        if stock_loco:
+            student_tag = "_with_stock_loco"
+        else:
+            student_tag = "_with_walk_armfix_student" if "WalkBlend" in args_cli.task else "_with_run_chatter_student"
+        nav_path_prefix = os.path.splitext(nav_warm_start_path)[0] + student_tag
     else:
         nav_path = nav_path_prefix + ".pt"  # current best
         print('[INFO] Loading re-trained navigation policy:', nav_path)
         runner_nav.load(nav_path)
     policy_nav = runner_nav.get_inference_policy(device=args_cli.device)
-    if not args_cli.nav_warm_start:  # export only re-trained policies
+    # export only re-trained policies at their default checkpoint (an override would clobber the deployed export)
+    if not args_cli.nav_warm_start and args_cli.nav_checkpoint is None:
         model_path = os.path.join(os.path.dirname(nav_path_prefix), 'exported')
         runner_nav.export_policy_to_onnx(model_path)
         runner_nav.export_policy_to_jit(model_path)
@@ -280,6 +308,27 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     timeout_env_ids = []
     fall_env_ids = []
     nav_time = 250 * np.ones(args_cli.num_envs, dtype=np.float32)
+    # foot contact force index: vertical foot force, max over the physics-step history per policy step,
+    # in body weights — same definition as scripts_loco/rsl_rl/play_teacher.py; only the first episode
+    # of each env (the one the rates count) is accumulated
+    u_loco = env_loco.unwrapped
+    if stock_loco:  # manager-based task: resolve the handles by name
+        cf_robot = u_loco.scene["robot"]
+        cf_sensor = u_loco.scene.sensors["contact_forces"]
+        cf_feet_ids = cf_sensor.find_bodies(".*_ankle_roll_link")[0]
+    else:
+        cf_robot, cf_sensor, cf_feet_ids = u_loco.robot, u_loco.contact_sensor, u_loco.feet_ids
+    loco_weight = float(cf_robot.data.default_mass.sum(dim=1)[0].item()) * 9.81
+    fz_stance_sum = 0.0
+    fz_stance_n = 0
+    fz_step_sum = 0.0   # per-footstep landing peak (max fz over one contact phase), summed over footsteps
+    fz_step_n = 0
+    fz_ep_peak = torch.zeros(args_cli.num_envs, device=args_cli.device)
+    fz_phase_max = torch.zeros(args_cli.num_envs, 2, device=args_cli.device)
+    fz_prev_contact = torch.zeros(args_cli.num_envs, 2, dtype=torch.bool, device=args_cli.device)
+    cf_loco_step = 0
+    CF_WARMUP = 50  # loco steps (1 s): skip the spawn transient, which peaks ~6 BW regardless of gait
+    active_mask = torch.ones(args_cli.num_envs, dtype=torch.bool, device=args_cli.device)
     with torch.inference_mode():
         # Rollout nav
         for i in range(250):
@@ -300,6 +349,22 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                 # Step the environment
                 obs_dict_loco, _, terminateds_loco, truncateds_loco, extras_loco = \
                     env_loco.step(actions_loco.to(args_cli.device))
+                if cf_loco_step >= CF_WARMUP:
+                    fz = cf_sensor.data.net_forces_w_history[:, :, cf_feet_ids, 2].abs().max(dim=1)[0]
+                    # debounced contact state, as play_teacher.py's gait stats use it
+                    in_contact = cf_sensor.data.current_contact_time[:, cf_feet_ids] > 0.0
+                    act = in_contact & active_mask.unsqueeze(1)
+                    fz_stance_sum += float((fz * act).sum().item())
+                    fz_stance_n += int(act.sum().item())
+                    fz_ep_peak = torch.where(active_mask, torch.maximum(fz_ep_peak, fz.max(dim=1)[0]), fz_ep_peak)
+                    fz_phase_max = torch.where(in_contact, torch.maximum(fz_phase_max, fz), fz_phase_max)
+                    ended = fz_prev_contact & ~in_contact & active_mask.unsqueeze(1)
+                    if ended.any():
+                        fz_step_sum += float(fz_phase_max[ended].sum().item())
+                        fz_step_n += int(ended.sum().item())
+                    fz_phase_max = torch.where(in_contact, fz_phase_max, torch.zeros_like(fz_phase_max))
+                    fz_prev_contact = in_contact.clone()
+                cf_loco_step += 1
                 terminateds_humanoid = terminateds_humanoid | terminateds_loco
                 truncateds_humanoid = truncateds_humanoid | truncateds_loco
                 
@@ -393,7 +458,11 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
                     (ids_temp not in timeout_env_ids) and (ids_temp not in out_area_env_ids):
                     success_env_ids.append(ids_temp)
                     nav_time[ids_temp] = (i + 1) * 0.2
-        
+
+            counted = success_env_ids + collison_env_ids + timeout_env_ids + out_area_env_ids + fall_env_ids
+            if counted:
+                active_mask[list(set(counted))] = False
+
         success_rate_train = len(success_env_ids) / args_cli.num_envs
         fall_rate_train = len(fall_env_ids) / args_cli.num_envs
         collision_rate_train = len(collison_env_ids) / args_cli.num_envs
@@ -409,6 +478,13 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
             nav_time = nav_time[nav_time != 250]
             print('navigation time mean: ', stats.mean(nav_time))
             print('navigation time std: ', stats.stdev(nav_time))
+        if fz_stance_n > 0:
+            print('contact force stance mean (BW): ', fz_stance_sum / fz_stance_n / loco_weight)
+        if fz_step_n > 0:
+            print('contact force footstep peak mean (BW): ', fz_step_sum / fz_step_n / loco_weight)
+        fz_peak_bw = (fz_ep_peak / loco_weight).detach().cpu().numpy()
+        print('contact force episode peak mean (BW): ', float(fz_peak_bw.mean()))
+        print('contact force episode peak std (BW): ', float(fz_peak_bw.std()))
 
         np.savez_compressed(nav_path_prefix + '_log_trajectories.npz', **log_trajectories)
 

@@ -60,10 +60,13 @@ class OnPolicyRunnerHumanoid:
         self.lidar_shape = self.env.observation_space["lidar"].shape
         self.humanoid_shape = humanoid_shape
 
+        # action bounds from the env ([0.5, 1.0] for env.py; [1.0, 1.0] for env_fast.py)
         actor_critic = ActorCritic(self.humanoid_shape,
                                    self.lidar_shape, 
                                    self.goal_action_dim, 
-                                   self.num_actions).to(self.device)
+                                   self.num_actions,
+                                   v_max=float(self.env.action_space.high[0]),
+                                   omega_max=float(self.env.action_space.high[1])).to(self.device)
         
         self.alg = PPO(actor_critic, device=self.device)
         self.num_steps_per_env = 128
@@ -286,7 +289,14 @@ class OnPolicyRunnerHumanoid:
                                num_learning_iterations - it):.1f}s\n""")
         print(log_string)
         
-    def load_warm_start(self, path):
+    def load_warm_start(self, path, unlock_humanoid=False):
+        # unlock_humanoid: break the zero saddle of the humanoid branch. With the
+        # default all-zero init of encoder_humanoid AND the actor/critic columns
+        # that read it, gradients into the branch are identically zero on both
+        # sides, so it can never train. Unlocking re-initializes the encoder and
+        # gives those columns a small random init; the initial policy still
+        # matches the warm start closely (encoder output enters through
+        # near-zero columns) but gradients can flow.
         loaded_dict = torch.load(path, map_location=self.device)
         self.alg.actor_critic.encoder_lidar.load_state_dict(loaded_dict['encoder_lidar_state_dict'])
         self.alg.actor_critic.actor_warmup.load_state_dict(loaded_dict['actor_state_dict'])
@@ -316,6 +326,17 @@ class OnPolicyRunnerHumanoid:
             for i in range(1, len(self.alg.actor_critic.critic_warmup)):
                 if hasattr(self.alg.actor_critic.critic_warmup[i], 'weight'):
                     self.alg.actor_critic.critic[i].load_state_dict(self.alg.actor_critic.critic_warmup[i].state_dict())
+        if unlock_humanoid:
+            with torch.no_grad():
+                for m in self.alg.actor_critic.encoder_humanoid:
+                    if hasattr(m, 'reset_parameters'):
+                        m.reset_parameters()
+                torch.nn.init.normal_(
+                    self.alg.actor_critic.actor[0].weight[:, :warmup_index], std=0.01)
+                torch.nn.init.normal_(
+                    self.alg.actor_critic.critic[0].weight[:, :warmup_index], std=0.01)
+            print('[INFO] warm start: humanoid branch unlocked (encoder re-initialized, '
+                  'actor/critic humanoid columns std=0.01)')
 
     def save(self, path, infos=None):
         torch.save({

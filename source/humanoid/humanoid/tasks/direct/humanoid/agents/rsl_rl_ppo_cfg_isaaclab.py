@@ -99,3 +99,15 @@ class G1FlatPPORunnerCfg(G1RoughPPORunnerCfg):
         self.experiment_name = "g1_flat"
         self.policy.actor_hidden_dims = [256, 128, 128]
         self.policy.critic_hidden_dims = [256, 128, 128]
+
+
+from isaaclab_tasks.manager_based.locomotion.velocity.config.g1.agents.rsl_rl_ppo_cfg import (  # noqa: E402
+    G1RoughPPORunnerCfg as IsaacLabG1RoughPPORunnerCfg,
+)
+
+
+@configclass
+class G1RoughWalkPPORunnerCfg(IsaacLabG1RoughPPORunnerCfg):
+    """Isaac Lab's stock G1 rough PPO runner (3000 iterations), only renamed for its own log dir."""
+
+    experiment_name = "g1_rough_walkcmd"

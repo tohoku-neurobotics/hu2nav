@@ -33,6 +33,37 @@ gym.register(
 )
 
 gym.register(
+    id="Isaac-Velocity-Rough-G1-Walk-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.rough_env_cfg_isaaclab:G1RoughWalkCmdEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg_isaaclab:G1RoughWalkPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="Isaac-Velocity-Rough-G1-Walk-Play-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.rough_env_cfg_isaaclab:G1RoughWalkCmdEnvCfg_PLAY",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg_isaaclab:G1RoughWalkPPORunnerCfg",
+    },
+)
+
+# the stock-recipe policy as the frozen low level under navigation (dwa-stock / stock-decoupled baselines)
+gym.register(
+    id="Isaac-Velocity-Rough-G1-Walk-Nav-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.rough_env_cfg_isaaclab:G1RoughWalkCmdNavEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg_isaaclab:G1RoughWalkPPORunnerCfg",
+    },
+)
+
+gym.register(
     id="Isaac-Velocity-Rough-Distill-G1-v0",
     entry_point="isaaclab.envs:ManagerBasedRLEnv",
     disable_env_checker=True,

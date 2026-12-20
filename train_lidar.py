@@ -28,6 +28,9 @@ parser.add_argument("--task", type=str, default="VAIMP-Nav-WalkBlend-Distill-v0"
 parser.add_argument("--seed", type=int, default=1, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=6000, help="RL Policy training iterations.")
 parser.add_argument("--nav_warm_start", action="store_true", default=True, help="Load pre-trained navigation policy as warm-start.")
+parser.add_argument("--no_nav_warm_start", action="store_true", default=False, help="Train the extended navigation policy from scratch (random init, no warm start).")
+parser.add_argument("--warm_start_unlock", action="store_true", default=False, help="Warm-start but break the zero saddle of the humanoid branch (random-init the encoder and its read-in columns).")
+parser.add_argument("--run_suffix", type=str, default="", help="Suffix appended to the run's log directory name.")
 
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -136,6 +139,8 @@ def compute_init_quadruped_pose_w(robot_global_pose_isaac):
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlOnPolicyRunnerCfg):
 
     run_date_and_time = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    if args_cli.run_suffix:
+        run_date_and_time = run_date_and_time + "_" + args_cli.run_suffix
 
     # *********************** locomotion ***********************
     # override configurations with non-hydra CLI arguments
@@ -223,11 +228,13 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # create runner
     runner_nav = OnPolicyRunnerHumanoid(env_nav, (humanoid_shape[0] + HIDDEN_SIZE,), log_dir=log_dir_nav, 
                                         device=args_cli.device, seed=args_cli.seed)
-    if args_cli.nav_warm_start:
+    if args_cli.no_nav_warm_start:
+        print('[INFO] No warm start: extended navigation policy trains from scratch.')
+    elif args_cli.nav_warm_start:
         nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-06-26_11-13-55/model_2580.pt"
         # nav_warm_start_path = "./logs/run_xxx/crowd_navigation_lidar/2026-09-03_14-26-05/model_2500.pt"
         print('[INFO] Loading pre-trained navigation policy:', nav_warm_start_path)
-        runner_nav.load_warm_start(nav_warm_start_path)
+        runner_nav.load_warm_start(nav_warm_start_path, unlock_humanoid=args_cli.warm_start_unlock)
     else:
         nav_path = "./logs/nav/humanoid_lidar/2026-03-25_08-03-31/model_220.pt"
         print('[INFO] Loading re-trained navigation policy:', nav_path)
