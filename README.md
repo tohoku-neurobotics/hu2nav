@@ -16,8 +16,6 @@ This branch contains the three simulation training pipelines and their play/eval
 3. **Unified navigation in open space** — the extended navigation policy trained on top of the
    frozen locomotion student in the coupled Isaac Lab + crowd simulation.
 
-Hardware deployment code is not included.
-
 ## Installation
 
 Requirements: [Isaac Sim + Isaac Lab](https://isaac-sim.github.io/IsaacLab/) with
@@ -38,10 +36,10 @@ pip install -e .                              # makes environment/, policy/, lea
   python setup.py build
   python setup.py install
   ```
-- [SFM (PySocialForce)](https://github.com/yuxiang-gao/PySocialForce)
+- SFM — our modified version of [PySocialForce](https://github.com/yuxiang-gao/PySocialForce)
+  (MIT) is included in `third_party/PySocialForce`; install that one, not the upstream package:
   ```bash
-  git clone https://github.com/yuxiang-gao/PySocialForce.git
-  cd PySocialForce
+  cd third_party/PySocialForce
   pip install -e '.[test,plot]'
   # remove numpy>=1.19 from requirements.txt to avoid a conflict
   pip install lark
